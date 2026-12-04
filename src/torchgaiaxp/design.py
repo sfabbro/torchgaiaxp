@@ -18,6 +18,7 @@ Everything is created on the requested device and dtype, and ``.to()`` moves it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -26,10 +27,23 @@ import torch
 from torch import Tensor
 
 from . import _assets
+from ._tensor import move_tensor, resolve_dtype
 from .basis import absolute_design, internal_design, merge_weights
 
 _PACKED_DESIGN_CACHE: dict[tuple, Tensor] = {}
 _assets.register_cache_clearer(_PACKED_DESIGN_CACHE.clear)
+
+
+@cache
+def _filter_peak(release: str, name: str) -> float:
+    return float(np.abs(_assets.system_array(f"{name}/design", release)).max())
+
+
+def _filter_dtype(dtype: torch.dtype, peak: float) -> torch.dtype:
+    return torch.float64 if peak > torch.finfo(dtype).max else dtype
+
+
+_assets.register_cache_clearer(_filter_peak.cache_clear)
 
 
 def _stack_padded_designs(mats: list[Tensor]) -> Tensor:
@@ -82,18 +96,24 @@ class XPDesign:
     release: str = _assets.DEFAULT_RELEASE
     _cache_key: tuple | None = field(default=None, repr=False, compare=False)
     _packed: Tensor | None = field(default=None, repr=False, compare=False)
+    _packed_version: int | None = field(default=None, repr=False, compare=False)
 
     # -- construction ---------------------------------------------------------
     @classmethod
     def default(
         cls,
         device=None,
-        dtype=torch.float64,
+        dtype=None,
         *,
         release: str = _assets.DEFAULT_RELEASE,
     ) -> XPDesign:
-        """GaiaXPy's default ``calibrate`` grid (336-1020 nm, 2 nm for DR3)."""
+        """An editable copy of the default GaiaXPy calibration design."""
+        return cls._default(device, dtype, release=release)._copy_assets()
+
+    @classmethod
+    def _default(cls, device=None, dtype=None, *, release: str) -> XPDesign:
         rel = _assets.parse_release(release)
+        dtype = resolve_dtype(device, dtype)
         kw = {"device": device, "dtype": dtype, "release": rel}
         grid = _assets.tensor("instrument", "default_grid", **kw)
         design = _assets.tensor("instrument", "default_design", **kw)
@@ -141,7 +161,7 @@ class XPDesign:
         """Internally calibrated bases (``convert``); default ``linspace(0, 60, 600)``."""
         rel = _assets.parse_release(release)
         if pseudo_wavelength is None:
-            dt = dtype or (torch.float32 if str(device).startswith("mps") else torch.float64)
+            dt = resolve_dtype(device, dtype)
             pseudo_wavelength = torch.linspace(0, 60, 600, dtype=dt, device=device)
         pwl = _as_tensor(pseudo_wavelength, device, dtype)
         design = _stack_padded_designs([internal_design(pwl, b, release=rel) for b in _assets.BANDS])
@@ -152,27 +172,46 @@ class XPDesign:
         cls,
         system: str,
         device=None,
-        dtype=torch.float64,
+        dtype=None,
         *,
         release: str | None = None,
+        c5ppv_version: str | None = None,
     ) -> XPDesign:
-        """Synthetic photometry design for one of GaiaXPy's photometric systems."""
+        """Synthetic photometry design for one of GaiaXPy's systems.
+
+        Designs outside the requested dtype's range use float64. An extreme
+        design requested on MPS uses CPU because MPS lacks float64 support.
+        """
+        return cls._photometric(
+            system, device, dtype, release=release, c5ppv_version=c5ppv_version
+        )._copy_assets()
+
+    @classmethod
+    def _photometric(
+        cls, system: str, device=None, dtype=None, *,
+        release: str | None = None, c5ppv_version: str | None = None,
+    ) -> XPDesign:
         rel, canonical = _assets.resolve_system_name(system, release=release)
-        meta = _assets.systems_meta(rel)
-        kw = {"device": device, "dtype": dtype, "release": rel}
-        design = _assets.tensor("systems", f"{canonical}/design", **kw)
-        merge = _assets.tensor("systems", f"{canonical}/merge", **kw)
+        dtype = resolve_dtype(device, dtype)
+        info = _assets.systems_meta(rel)[canonical]
+        name = _assets.system_asset_key(canonical, info, c5ppv_version)
+        required_dtype = _filter_dtype(dtype, _filter_peak(rel, name))
+        if required_dtype != dtype and device is not None and torch.device(device).type == "mps":
+            device = "cpu"
+        kw = {"device": device, "dtype": required_dtype, "release": rel}
+        design = _assets.tensor("systems", f"{name}/design", **kw)
+        merge = _assets.tensor("systems", f"{name}/merge", **kw)
         if design.shape[1] != merge.shape[1]:
             design = design.transpose(-1, -2).contiguous()
-        grid = torch.arange(design.shape[-2], device=design.device, dtype=dtype)
-        key = (rel, "photometric", canonical, str(design.device), design.dtype)
+        grid = torch.arange(design.shape[-2], device=design.device, dtype=design.dtype)
+        key = (rel, "photometric", name, str(design.device), design.dtype)
         return cls(
             grid,
             design,
             merge,
             "photometric",
             canonical,
-            tuple(meta[canonical]["bands"]),
+            tuple(info["bands"]),
             release=rel,
             _cache_key=key,
         )
@@ -183,7 +222,7 @@ class XPDesign:
         path: str | Path,
         *,
         device=None,
-        dtype=torch.float64,
+        dtype=None,
         release: str = _assets.DEFAULT_RELEASE,
     ) -> tuple[XPDesign, dict]:
         """Load a custom GaiaXPy filter file (XML or YAML) -> ``(XPDesign, metadata)``."""
@@ -197,9 +236,14 @@ class XPDesign:
             design, merge, info = _read_filter_xml(file_path)
         else:
             raise ValueError(f"Unsupported filter extension {suffix!r}; expected .xml, .yaml, or .yml")
-        d_t = torch.as_tensor(design, dtype=dtype).to(device).contiguous()
-        m_t = torch.as_tensor(merge, dtype=dtype).to(device).contiguous()
-        grid = torch.arange(d_t.shape[-2], device=d_t.device, dtype=dtype)
+        info["design_peak"] = float(np.abs(design).max())
+        dtype = resolve_dtype(device, dtype)
+        required_dtype = _filter_dtype(dtype, info["design_peak"])
+        if required_dtype != dtype and device is not None and torch.device(device).type == "mps":
+            device = "cpu"
+        d_t = torch.as_tensor(design, dtype=required_dtype).to(device).contiguous()
+        m_t = torch.as_tensor(merge, dtype=required_dtype).to(device).contiguous()
+        grid = torch.arange(d_t.shape[-2], device=d_t.device, dtype=d_t.dtype)
         rel = _assets.parse_release(release)
         xp_design = cls(grid, d_t, m_t, "photometric", file_path.stem, tuple(info["bands"]), release=rel)
         return xp_design, info
@@ -211,12 +255,32 @@ class XPDesign:
         if self._cache_key is not None:
             hit = _PACKED_DESIGN_CACHE.get(self._cache_key)
             if hit is None:
-                hit = _build_packed_design(self.design)
+                # The fixed designs are also used by callers that require gradients.
+                with torch.inference_mode(False):
+                    hit = _build_packed_design(self.design)
                 _PACKED_DESIGN_CACHE[self._cache_key] = hit
             return hit
-        if self._packed is None:
-            self._packed = _build_packed_design(self.design)
+        version = self.design._version
+        if self._packed is None or self._packed_version != version:
+            with torch.inference_mode(False):
+                self._packed = _build_packed_design(self.design)
+            self._packed_version = version
         return self._packed
+
+    def scaled(self, factor: float) -> XPDesign:
+        """Scale basis values while keeping the grid and merge weights."""
+        key = self._cache_key
+        if key is not None:
+            key = (*key[:-2], "scale", factor, *key[-2:])
+        return replace(
+            self, design=self.design * factor, _cache_key=key, _packed=None, _packed_version=None
+        )
+
+    def _copy_assets(self) -> XPDesign:
+        return replace(
+            self, grid=self.grid.clone(), design=self.design.clone(), merge=self.merge.clone(),
+            _cache_key=None, _packed=None, _packed_version=None,
+        )
 
     # -- device ---------------------------------------------------------------
     @property
@@ -229,31 +293,40 @@ class XPDesign:
 
     def to(self, device=None, dtype=None) -> XPDesign:
         target_dev = self.device if device is None else torch.device(device)
-        target_dt = self.dtype if dtype is None else dtype
+        target_dt = resolve_dtype(target_dev, dtype, default=self.dtype)
         if target_dev == self.device and target_dt == self.dtype:
             return self
         return replace(
             self,
-            grid=self.grid.to(device=target_dev, dtype=target_dt),
-            design=self.design.to(device=target_dev, dtype=target_dt),
-            merge=self.merge.to(device=target_dev, dtype=target_dt),
+            grid=move_tensor(self.grid, target_dev, target_dt),
+            design=move_tensor(self.design, target_dev, target_dt),
+            merge=move_tensor(self.merge, target_dev, target_dt),
             _cache_key=(
                 None
                 if self._cache_key is None
                 else (*self._cache_key[:-2], str(target_dev), target_dt)
             ),
             _packed=None,
+            _packed_version=None,
         )
+
+
+@cache
+def _default_internal_design(device: torch.device, dtype: torch.dtype, release: str) -> XPDesign:
+    with torch.inference_mode(False):
+        design = XPDesign.internal(device=device, dtype=dtype, release=release)
+    return replace(design, _cache_key=(release, "internal", str(device), dtype))
+
+
+_assets.register_cache_clearer(_default_internal_design.cache_clear)
 
 
 def _as_tensor(x, device=None, dtype=None) -> Tensor:
     if isinstance(x, Tensor):
-        if dtype is None and not x.is_floating_point():
-            dtype = torch.float32 if (device or x.device).type == "mps" else torch.float64
-        return x.to(device=device or x.device, dtype=dtype or x.dtype)
-    if dtype is None and device is not None and torch.device(device).type == "mps":
-        dtype = torch.float32
-    return torch.as_tensor(x, dtype=dtype or torch.float64, device=device)
+        device = torch.device(device) if device is not None else x.device
+        dtype = resolve_dtype(device, dtype, default=x.dtype if x.is_floating_point() else torch.float64)
+        return move_tensor(x, device, dtype)
+    return torch.as_tensor(x, dtype=resolve_dtype(device, dtype), device=device)
 
 
 def _read_filter_xml(path: Path) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -325,4 +398,6 @@ def _read_filter_yaml(path: Path) -> tuple[np.ndarray, np.ndarray, dict]:
         "offsets": offsets,
         "standardised": np.any(offsets != 0),
     }
+    if polynomial := cfg.get("polynomialStandardisation"):
+        info["polynomial_standardisation"] = polynomial["bands"]
     return design, merge, info

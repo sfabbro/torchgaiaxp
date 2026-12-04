@@ -177,6 +177,40 @@ def test_top_level_api_dataframe_series_and_writers(tmp_path):
     assert isinstance(t_res, dict) and isinstance(t_res["DR3_SDSS"]["flux"], torch.Tensor)
 
 
+@pytest.mark.parametrize("operation", [calibrate, convert])
+@pytest.mark.parametrize("with_correlation", [False, True, "factor"])
+def test_sampled_dataframe_band_order_and_uncertainty(operation, with_correlation):
+    batch = make_batch(4, realistic=False)
+    batch.source_id[:] = 2**60 + np.array([2, 1, 2, 3], dtype=np.int64)
+    batch.coefficients[1, 1] = np.nan
+    batch.coefficients[2, 0] = np.nan
+    batch.coefficients[3] = np.nan
+    input_frame = frame(batch)
+    xp = XPSpectra.from_dataframe(input_frame)
+
+    if operation is convert:
+        sampling = np.linspace(0, 60, 11)
+        indices = [(0, 0), (0, 1), (1, 0), (2, 1)]
+    else:
+        sampling = np.linspace(400, 900, 11)
+        indices = [(0,), (1,), (2,), (3,)]
+
+    result, grid = operation(input_frame, sampling=sampling, with_correlation=with_correlation)
+    expected = getattr(xp, operation.__name__)(sampling, with_correlation=with_correlation)
+    np.testing.assert_array_equal(grid, sampling)
+    np.testing.assert_array_equal(result["source_id"], [batch.source_id[i[0]] for i in indices])
+    if operation is convert:
+        assert result["xp"].tolist() == ["BP", "RP", "BP", "RP"]
+    for row, index in zip(result.itertuples(), indices):
+        np.testing.assert_array_equal(row.flux, expected["flux"][index].numpy())
+        np.testing.assert_array_equal(row.flux_error, expected["flux_error"][index].numpy())
+        if with_correlation is True:
+            packed = tg.pack_correlations(expected["covariance"][index]).numpy()
+            np.testing.assert_array_equal(row.correlation, packed)
+        elif with_correlation == "factor":
+            np.testing.assert_array_equal(row.factor, expected["factor"][index].numpy())
+
+
 def test_archive_client_datalink_adql_and_auth(tmp_path, monkeypatch):
     """Mock ESA TAP/DataLink + CAS login endpoints and test ADQL & source_id retrieval."""
     batch = make_batch(3, realistic=False)
@@ -210,7 +244,7 @@ def test_archive_client_datalink_adql_and_auth(tmp_path, monkeypatch):
     def _fake_open(self, req, timeout=None):
         body = (req.data or b"").decode("utf-8")
         calls.append((req.full_url, body))
-        if req.full_url.endswith("/tap-server/login"):
+        if req.full_url.endswith("/login"):
             return _FakeResp(b"OK")
         if "SELECT+source_id" in body or "SELECT%20source_id" in body:
             return _FakeResp(b"source_id\n" + "\n".join(str(int(s)) for s in batch.source_id).encode() + b"\n")
@@ -228,7 +262,8 @@ def test_archive_client_datalink_adql_and_auth(tmp_path, monkeypatch):
     )
     assert len(df_cal) == 3 and len(wl) == 11
     assert any(url.endswith("/tap-server/login") for url, _ in calls)
-    assert any("data-server/datalink/links" in url for url, _ in calls)
+    assert any(url.endswith("/data-server/login") for url, _ in calls)
+    assert any(url.endswith("/data-server/data") for url, _ in calls)
 
     # 2. ADQL selecting source_id -> falls back to DataLink seamlessly
     df_phot = generate("SELECT source_id FROM gaiadr3.gaia_source WHERE ...", photometric_system="DR3_SDSS")

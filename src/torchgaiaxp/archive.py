@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import http.cookiejar
+import io
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,7 +13,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .io import XPBatch, read_fits, read_parquet, read_votable, read_xp_continuous, read_zip
+from .io import (
+    XPBatch,
+    read_avro,
+    read_fits,
+    read_parquet,
+    read_votable,
+    read_xp_continuous,
+    read_zip,
+)
 
 DEFAULT_ARCHIVE_SERVER = "https://gea.esac.esa.int/"
 
@@ -47,18 +58,42 @@ def _read_credentials_file(path: str | Path) -> tuple[str, str]:
     return non_empty[0], non_empty[1]
 
 
+def _release_key(release: str) -> str:
+    return release.strip().lower().removeprefix("gaia ")
+
+
 def _archive_release_label(release: str | None) -> str:
-    rel = "dr3" if release is None else str(release).lower()
-    return f"Gaia {rel.upper()}"
+    return f"Gaia {_release_key(release or 'dr3').upper()}"
+
+
+def _query_source_ids(raw: bytes, content_type: str = "") -> list[int]:
+    """Extract source IDs from a TAP CSV result, including aliased ID columns."""
+    import pyarrow.csv as pacsv
+
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    if raw.lstrip().startswith(b"<") or "html" in content_type.lower():
+        raise ValueError("Gaia TAP did not return a CSV table")
+    table = pacsv.read_csv(io.BytesIO(raw))
+    for name in table.column_names:
+        if re.sub(r"[-_ ]", "", name.lower()) in ("sourceid", "srcid"):
+            return validate_source_ids(table[name].to_pylist())
+    raise ValueError("ADQL query result must contain a 'source_id' or 'src_id' column")
 
 
 def _decode_archive_payload(raw: bytes, content_type: str = "") -> XPBatch:
     ct = content_type.lower()
-    if raw[:2] == b"PK" or "zip" in ct:
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    if raw[:2] == b"PK":
         return read_zip(raw)
     if raw[:4] == b"PAR1" or "parquet" in ct:
         return read_parquet(raw)
+    if raw.startswith(b"Obj\x01") or "avro" in ct:
+        return read_avro(raw)
     head = raw[:512].lstrip()
+    if b"<html" in head.lower() or "html" in ct:
+        raise ValueError("Gaia Archive returned HTML instead of an XP data product")
     if head.startswith(b"SIMPLE  =") or "fits" in ct:
         import tempfile
 
@@ -94,6 +129,8 @@ class GaiaArchiveClient:
             raise ValueError("Provide either username/password or credentials_file, not both")
         if credentials_file is not None:
             username, password = _read_credentials_file(credentials_file)
+        if (username is None) != (password is None):
+            raise ValueError("Provide both username and password to authenticate with the Gaia Archive")
         if username is not None and password is not None:
             self.login(username, password)
 
@@ -110,13 +147,16 @@ class GaiaArchiveClient:
                 ctype = resp.headers.get("Content-Type", "")
                 return resp.read(), ctype
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")[:400]
+            with exc:
+                body = exc.read().decode("utf-8", errors="replace")[:400]
             raise RuntimeError(f"Gaia Archive HTTP {exc.code} from {url}: {body}") from exc
 
     def login(self, username: str, password: str) -> None:
         """Authenticate against ESA Cosmos / Gaia TAP CAS."""
-        login_url = urllib.parse.urljoin(self.base_url, "tap-server/login")
-        self._request(login_url, data={"username": username, "password": password})
+        credentials = {"username": username, "password": password}
+        for service in ("tap-server", "data-server"):
+            login_url = urllib.parse.urljoin(self.base_url, f"{service}/login")
+            self._request(login_url, data=credentials)
         self._logged_in = True
 
     def fetch_source_ids(
@@ -124,8 +164,8 @@ class GaiaArchiveClient:
         source_ids,
         *,
         release: str | None = "dr3",
-        retrieval_type: str = "XP_CONTINUOUS",
-        data_structure: str = "COMBINED",
+        retrieval_type: str | None = None,
+        data_structure: str = "DATAMODEL_GAIA",
         format: str = "csv",
         data_release: str | None = None,
         chunk_size: int = 5000,
@@ -133,79 +173,98 @@ class GaiaArchiveClient:
         """Download continuous XP spectra from Gaia DataLink for integer source IDs."""
         from .io import concat_batches
 
-        ids = validate_source_ids(source_ids)
-        rel_str = data_release or _archive_release_label(release)
-        prefix = f"{rel_str} "
-        dl_url = urllib.parse.urljoin(self.base_url, "data-server/datalink/links")
+        rel = _release_key(data_release or release or "dr3")
+        product = retrieval_type or ("MEAN_SPECTRUM_XP" if rel == "dr4" else "XP_CONTINUOUS")
+        payloads = self._fetch_source_payloads(
+            source_ids,
+            release=release,
+            retrieval_type=product,
+            data_structure=data_structure,
+            format=format,
+            data_release=data_release,
+            chunk_size=chunk_size,
+        )
 
         batches: list[XPBatch] = []
-        for start in range(0, len(ids), chunk_size):
-            chunk = ids[start : start + chunk_size]
-            params: list[tuple[str, str]] = [
-                ("RETRIEVAL_TYPE", retrieval_type),
-                ("DATA_STRUCTURE", data_structure),
-                ("FORMAT", format),
-            ]
-            for sid in chunk:
-                params.append(("ID", f"{prefix}{sid}"))
-            raw, ctype = self._request(dl_url, data=params)
+        for raw, ctype in payloads:
             batch = _decode_archive_payload(raw, ctype)
             if len(batch) > 0:
+                if batch.release is None and rel in ("dr3", "dr4"):
+                    batch.release = rel
                 batches.append(batch)
         if not batches:
-            raise ValueError(f"No {retrieval_type} data found for the given source IDs.")
+            raise ValueError(f"No {product} data found for the given source IDs.")
         return concat_batches(batches)
+
+    def _fetch_source_payloads(
+        self,
+        source_ids,
+        *,
+        release: str | None,
+        retrieval_type: str,
+        data_structure: str = "DATAMODEL_GAIA",
+        format: str = "csv",
+        data_release: str | None = None,
+        chunk_size: int = 5000,
+    ):
+        ids = validate_source_ids(source_ids)
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be positive")
+        server_release = data_release or _archive_release_label(release)
+        dl_url = urllib.parse.urljoin(self.base_url, "data-server/data")
+        for start in range(0, len(ids), chunk_size):
+            yield self._request(
+                dl_url,
+                data={
+                    "ID": ",".join(map(str, ids[start : start + chunk_size])),
+                    "RELEASE": server_release,
+                    "RETRIEVAL_TYPE": retrieval_type,
+                    "DATA_STRUCTURE": data_structure,
+                    "FORMAT": format,
+                    "VALID_DATA": "true",
+                    "USE_ZIP_ALWAYS": "true",
+                },
+            )
+
+    def _query_payload(self, query: str, *, format: str = "csv") -> tuple[bytes, str]:
+        if not isinstance(query, str) or not query.strip().lower().startswith("select"):
+            raise ValueError("ADQL query must start with SELECT")
+        tap_url = urllib.parse.urljoin(self.base_url, "tap-server/tap/sync")
+        return self._request(
+            tap_url,
+            data={"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": format, "QUERY": query.strip()},
+        )
 
     def fetch_adql(
         self,
         query: str,
         *,
         release: str | None = "dr3",
-        retrieval_type: str = "XP_CONTINUOUS",
-        data_structure: str = "COMBINED",
+        retrieval_type: str | None = None,
+        data_structure: str = "DATAMODEL_GAIA",
         data_release: str | None = None,
         format: str = "csv",
     ) -> XPBatch:
-        """Execute a synchronous TAP ADQL query and return ``XPBatch``."""
-        if not isinstance(query, str) or not query.strip().lower().startswith("select"):
-            raise ValueError("ADQL query must start with SELECT")
-        tap_url = urllib.parse.urljoin(self.base_url, "tap-server/tap/sync")
-        raw, ctype = self._request(
-            tap_url,
-            data={
-                "REQUEST": "doQuery",
-                "LANG": "ADQL",
-                "FORMAT": format,
-                "QUERY": query.strip(),
-            },
-        )
-        # Inspect columns: either full XP columns already selected, or source_id list for DataLink.
+        """Run an ADQL query, using CSV for any source-ID-only selection."""
+        from ._assets import parse_release
+
+        raw, ctype = self._query_payload(query, format=format)
         try:
-            return _decode_archive_payload(raw, ctype)
-        except KeyError:
-            # Query returned source_ids (e.g. from gaia_source), fetch XP via DataLink.
-            import io
-
-            import pyarrow.csv as pacsv
-
-            raw_dec = raw
-            if raw_dec[:2] == b"\x1f\x8b":
-                import gzip
-
-                raw_dec = gzip.decompress(raw_dec)
-            tbl = pacsv.read_csv(io.BytesIO(raw_dec))
-            lower = {c.lower(): c for c in tbl.column_names}
-            if "source_id" not in lower:
-                raise ValueError("ADQL query result must contain 'source_id' or XP coefficient columns")
-            sids = tbl[lower["source_id"]].to_pylist()
+            batch = _decode_archive_payload(raw, ctype)
+        except KeyError as exc:
+            if format.lower() not in ("csv", "text/csv"):
+                raise ValueError("ADQL source-ID-only results require format='csv'") from exc
             return self.fetch_source_ids(
-                sids,
+                _query_source_ids(raw, ctype),
                 release=release,
                 retrieval_type=retrieval_type,
                 data_structure=data_structure,
                 format=format,
                 data_release=data_release,
             )
+        if batch.release is None:
+            batch.release = parse_release(data_release or release)
+        return batch
 
 
 def fetch_source_ids(
@@ -216,7 +275,7 @@ def fetch_source_ids(
     password: str | None = None,
     credentials_file: str | Path | None = None,
     archive_server: str = DEFAULT_ARCHIVE_SERVER,
-    retrieval_type: str = "XP_CONTINUOUS",
+    retrieval_type: str | None = None,
     data_release: str | None = None,
     format: str = "csv",
 ) -> XPBatch:
@@ -244,7 +303,7 @@ def fetch_adql(
     password: str | None = None,
     credentials_file: str | Path | None = None,
     archive_server: str = DEFAULT_ARCHIVE_SERVER,
-    retrieval_type: str = "XP_CONTINUOUS",
+    retrieval_type: str | None = None,
     data_release: str | None = None,
     format: str = "csv",
 ) -> XPBatch:

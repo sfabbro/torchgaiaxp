@@ -1,76 +1,141 @@
-"""Throughput: torchgaiaxp vs GaiaXPy (CPU here; run on a GPU node for CUDA).
+"""Benchmark the public Gaia XP DataFrame APIs on matched inputs and outputs.
 
-python scripts/benchmark.py 20000 cuda
+Install the development dependencies, then run from the repository root:
+    python scripts/benchmark.py 1024 cpu --threads 2
 """
 
+from __future__ import annotations
+
+import argparse
+import os
+import platform
 import sys
-import time
-
-import torch
-
-sys.path.insert(0, "tests")
-from conftest import frame, make_batch
-
-from torchgaiaxp import XPSpectra
-
-n = int(sys.argv[1]) if len(sys.argv) > 1 else 2000
-device = sys.argv[2] if len(sys.argv) > 2 else "cpu"
-batch = make_batch(n, realistic=False)
+from pathlib import Path
+from statistics import median
+from time import perf_counter
 
 
-def sync():
-    if device == "cuda":
-        torch.cuda.synchronize()
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sources", nargs="?", type=int, default=1000)
+    parser.add_argument("device", nargs="?", default="cpu")
+    parser.add_argument("--release", choices=("dr3", "dr4"), default="dr3")
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
+    parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--warmup", type=int, default=2)
+    parser.add_argument("--repeats", type=int, default=7)
+    args = parser.parse_args()
+    if min(args.sources, args.threads, args.warmup, args.repeats) < 1:
+        parser.error("sources, threads, warmup and repeats must be positive")
 
-
-for dtype in (torch.float32, torch.float64):
-    xp = XPSpectra.from_batch(batch, device=device, dtype=dtype)
-    xp_cov = xp[: min(n, 8192)]
-    for count, name, fn in (
-        (n, "calibrate", lambda xp=xp: xp.calibrate()),
-        (len(xp_cov), "calibrate+cov factor", lambda x=xp_cov: x.calibrate(with_correlation="factor")["factor"]),
-        (n, "generate DR3_SDSS_Std", lambda xp=xp: xp.generate("DR3_SDSS_Std")),
-        (
-            n,
-            "generate 4 sys + err_corr",
-            lambda xp=xp: xp.generate(
-                ["DR3_SDSS_Std", "DR3_JKC_Std", "DR3_DECam", "DR3_PanSTARRS1_Std"],
-                error_correction=True,
-            ),
-        ),
-        (
-            n,
-            "eval 2000 custom wl",
-            lambda xp=xp, dtype=dtype: xp(torch.linspace(340, 1000, 2000, device=device, dtype=dtype)),
-        ),
+    for variable in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "BLIS_NUM_THREADS",
     ):
-        fn()
-        sync()
-        start = time.perf_counter()
-        fn()
-        sync()
-        print(
-            f"{device} {str(dtype)[6:]} {name}: {count / (time.perf_counter() - start):,.0f} sources/s"
-        )
-    del xp, xp_cov
-    if device == "cuda":
-        torch.cuda.empty_cache()
+        os.environ[variable] = str(args.threads)
 
-try:
     import gaiaxpy
+    import numpy as np
+    import pandas as pd
+    import torch
 
-    m = min(n, 300)
-    f = frame(make_batch(m, realistic=False))
-    start = time.perf_counter()
-    gaiaxpy.calibrate(f, save_file=False, disable_info=True)
-    print(f"gaiaxpy calibrate: {m / (time.perf_counter() - start):,.0f} sources/s")
-    start = time.perf_counter()
-    gaiaxpy.generate(
-        f,
-        photometric_system=gaiaxpy.PhotometricSystem.DR3_SDSS_Std,
-        save_file=False,
-        disable_info=True,
+    import torchgaiaxp
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    from conftest import frame, make_batch
+
+    torch.set_num_threads(args.threads)
+    torch.set_num_interop_threads(1)
+    device = torch.device(args.device)
+    dtype = getattr(torch, args.dtype)
+    if device.type == "mps" and dtype == torch.float64:
+        parser.error("use --dtype float32 for MPS")
+
+    data = frame(make_batch(args.sources, realistic=False))
+    if args.release == "dr4":
+        n_bp = 51
+        data["bp_n_parameters"] = n_bp
+        data["bp_n_relevant_bases"] = data["bp_n_relevant_bases"].clip(upper=n_bp)
+        for column, width in (
+            ("bp_coefficients", n_bp),
+            ("bp_coefficient_errors", n_bp),
+            ("bp_coefficient_correlations", n_bp * (n_bp - 1) // 2),
+        ):
+            data[column] = [values[:width] for values in data[column]]
+        data = data.drop(columns=["bp_basis_function_id", "rp_basis_function_id"])
+    solution_ids = {"dr3": 4545469030156206080, "dr4": 4545785689505005568}
+    data["solution_id"] = solution_ids[args.release]
+    common = {"release": args.release, "save_file": False, "disable_info": True}
+    torch_options = {**common, "device": device, "dtype": dtype}
+    system = f"{args.release.upper()}_SDSS_Std"
+    correlation_options = {"with_correlation": True}
+    cases = (
+        ("calibrate", gaiaxpy.calibrate, torchgaiaxp.calibrate, {}),
+        ("convert", gaiaxpy.convert, torchgaiaxp.convert, {}),
+        (
+            "calibrate + correlations (64 samples)",
+            gaiaxpy.calibrate,
+            torchgaiaxp.calibrate,
+            {**correlation_options, "sampling": np.linspace(336, 1020, 64)},
+        ),
+        (
+            "convert + correlations (64 samples)",
+            gaiaxpy.convert,
+            torchgaiaxp.convert,
+            {**correlation_options, "sampling": np.linspace(0, 60, 64)},
+        ),
+        (f"generate {system}", gaiaxpy.generate, torchgaiaxp.generate, {}),
     )
-    print(f"gaiaxpy generate DR3_SDSS_Std: {m / (time.perf_counter() - start):,.0f} sources/s")
-except ImportError:
-    pass
+
+    def sync():
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        elif device.type == "mps":
+            torch.mps.synchronize()
+
+    print(
+        f"GaiaXPy {gaiaxpy.__version__} (CPU float64) | PyTorch {torch.__version__} "
+        f"({device} {args.dtype}) | NumPy {np.__version__} | pandas {pd.__version__}\n"
+        f"{platform.system()} {platform.machine()} | {args.sources:,} {args.release.upper()} sources | "
+        f"{args.threads} threads | {args.warmup} warmups | {args.repeats} measured runs",
+        flush=True,
+    )
+    for name, upstream, local, options in cases:
+        gaia_options = {**common, **options}
+        local_options = {**torch_options, **options}
+        if upstream is gaiaxpy.generate:
+            gaia_options["photometric_system"] = getattr(gaiaxpy.PhotometricSystem, system)
+            local_options["photometric_system"] = system
+        runners = ((upstream, gaia_options), (local, local_options))
+        timings = ([], [])
+        for iteration in range(args.warmup + args.repeats):
+            # Alternate engine order to reduce the impact of drift.
+            for index in (0, 1) if iteration % 2 == 0 else (1, 0):
+                run, kwargs = runners[index]
+                start = perf_counter()
+                result = run(data, **kwargs)
+                if index == 1:
+                    sync()
+                elapsed = (perf_counter() - start) * 1000
+                if iteration >= args.warmup:
+                    timings[index].append(elapsed)
+                else:
+                    output = result[0] if isinstance(result, tuple) else result
+                    count = 2 * args.sources if upstream is gaiaxpy.convert else args.sources
+                    if len(output) != count:
+                        raise RuntimeError(f"{name} returned {len(output)} rows, expected {count}")
+                    del output
+                del result
+        upstream_ms, local_ms = map(median, timings)
+        measurements = (
+            f"{engine} {median(values):.2f} [{min(values):.2f}–{max(values):.2f}] ms"
+            for engine, values in zip(("GaiaXPy", "torchgaiaxp"), timings)
+        )
+        print(f"{name}: {' | '.join(measurements)} | {upstream_ms / local_ms:.2f}×", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,12 +1,13 @@
 """Extract GaiaXPy configuration tables per release into torchgaiaxp npz/json assets.
 
-Run with GaiaXPy (>=2.2) installed (build time only). The runtime never imports it.
+Run with GaiaXPy 3.0 or newer installed (build time only).
 GaiaXPy's configuration is BSD-3 (DPAC CU5/DPCI); see LICENSE-GAIAXPY.
 """
 
 from __future__ import annotations
 
 import json
+from argparse import ArgumentParser
 from ast import literal_eval
 from pathlib import Path
 
@@ -33,6 +34,9 @@ from gaiaxpy.core.generic_variables import (
     n_params_dict,
     release_solution_id,
 )
+from gaiaxpy.core.pandas_compat import CSV_FLOAT_PRECISION_KWARGS
+from gaiaxpy.input_reader.input_correction import prepare_corrections
+from gaiaxpy.photometric_system.photometric_system import create_system
 from scipy import interpolate
 
 OUT = Path(__file__).resolve().parents[1] / "src" / "torchgaiaxp" / "_assets"
@@ -41,6 +45,14 @@ CONFIG = Path(config_path)
 LEGACY_DR3_ALIASES = {
     "Gaia_DR3_Vega": "DR3_Gaia_Vega",
 }
+VERSIONED_DR4_LABELS = {"GaiaAb", "GaiaGaia", "GaiaVega"}
+
+
+def _stack_designs(sampling: dict) -> np.ndarray:
+    matrices = [np.asarray(sampling[b], np.float64).T for b in ("bp", "rp")]
+    width = max(m.shape[-1] for m in matrices)
+    padded = [np.pad(m, ((0, 0), (0, width - m.shape[-1]))) for m in matrices]
+    return np.ascontiguousarray(np.stack(padded))
 
 
 def _wl_ranges_for_release(release: str) -> tuple[list[float], list[float]]:
@@ -51,16 +63,37 @@ def _wl_ranges_for_release(release: str) -> tuple[list[float], list[float]]:
 
 def instrument_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
     arrays: dict[str, np.ndarray] = {}
-    basis_types = list(INV_BASIS_TYPES)
+    is_dr4 = release == "dr4"
+    basis_types = list(INV_BASIS_TYPES) if is_dr4 else ["basic"]
     models = DEFAULT_MODELS[release]
     n_bases_map = n_params_dict[release]
+    internal = get_bands_config(parse_config(ConverterDispatcher().build(release=release)))
+    bands = (("bp", internal.bpConfig), ("rp", internal.rpConfig))
+
+    for band, cfg in bands:
+        arrays[f"{band}_basis_function_id"] = np.array(int(cfg.uniqueId))
+        if is_dr4:
+            knots = np.asarray(cfg.knots, np.float64)
+            degree = int(cfg.order) - 1
+            n = len(knots) - degree - 1
+            tr = np.asarray(cfg.transformationMatrix, np.float64).reshape(
+                int(cfg.transformedSetDimension), n
+            )
+            arrays[f"{band}_internal_knots"] = knots
+            arrays[f"{band}_internal_degree"] = np.array(degree)
+        else:
+            tr = np.asarray(cfg.transformationMatrix, np.float64).reshape(
+                int(cfg.dimension), int(cfg.transformedSetDimension)
+            )
+            arrays[f"{band}_internal_range"] = np.array(cfg.range, np.float64)
+            arrays[f"{band}_internal_norm_range"] = np.array(cfg.normalizedRange, np.float64)
+        arrays[f"{band}_internal_transform"] = tr
+        arrays[f"{band}_internal_transform_T"] = np.ascontiguousarray(tr.T)
 
     for basis_type in basis_types:
-        cal_disp = CalibratorDispatcher()
-        try:
-            samp_files = cal_disp.build(sampling=np.array([400.0, 500.0]), release=release, basis_type=basis_type)
-        except ValueError:
-            continue
+        samp_files = CalibratorDispatcher().build(
+            sampling=np.array([400.0, 500.0]), release=release, basis_type=basis_type
+        )
         for band in ("bp", "rp"):
             model_ = ExternalInstrumentModel.from_config_npz(
                 samp_files[band]["dispersion"],
@@ -71,49 +104,46 @@ def instrument_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
                 ("dispersion", model_.dispersion, "wavelength", "pseudo-wavelength"),
                 ("response", model_.response, "wavelength", "response"),
             ):
-                t, c, k = interpolate.splrep(table[x], table[y], s=0)
+                if is_dr4:
+                    spline = interpolate.make_interp_spline(table[x], table[y], bc_type="natural")
+                    t, c, k = spline.tck
+                else:
+                    t, c, k = interpolate.splrep(table[x], table[y], s=0)
                 arrays[f"{basis_type}/{band}_{name}_knots"] = np.asarray(t, np.float64)
                 arrays[f"{basis_type}/{band}_{name}_coeffs"] = np.asarray(c, np.float64)
                 arrays[f"{basis_type}/{band}_{name}_degree"] = np.array(k)
-                arrays[f"{basis_type}/{band}_{name}_x"] = np.asarray(table[x], np.float64)
-                arrays[f"{basis_type}/{band}_{name}_y"] = np.asarray(table[y], np.float64)
+                if not is_dr4:
+                    arrays[f"{basis_type}/{band}_{name}_x"] = np.asarray(table[x], np.float64)
+                    arrays[f"{basis_type}/{band}_{name}_y"] = np.asarray(table[y], np.float64)
             bases = model_.bases
-            n_b = int(bases["nBases"])
-            inv = np.asarray(bases["inverseBasesCoefficients"], np.float64).reshape(
-                n_b, int(bases["nInverseBasesCoefficients"])
-            )
-            tr = np.asarray(bases["transformationMatrix"], np.float64).reshape(
-                n_b, int(bases["nTransformedBases"])
-            )
-            arrays[f"{basis_type}/{band}_inverse_coefficients"] = inv
-            arrays[f"{basis_type}/{band}_inverse_transform"] = tr
+            inv = np.asarray(bases["inverseBasesCoefficients"], np.float64)
+            if is_dr4:
+                inverse_matrix = inv @ arrays[f"{band}_internal_transform"]
+            else:
+                tr = np.asarray(bases["transformationMatrix"], np.float64)
+                arrays[f"{basis_type}/{band}_inverse_coefficients"] = inv
+                arrays[f"{basis_type}/{band}_inverse_transform"] = tr
+                arrays[f"{basis_type}/{band}_pwl_range"] = np.array(
+                    [bases["pwlRangeMin"], bases["pwlRangeMax"]], np.float64
+                )
+                arrays[f"{basis_type}/{band}_norm_range"] = np.array(
+                    [bases["normRangeMin"], bases["normRangeMax"]], np.float64
+                )
+                inverse_matrix = tr @ inv
             # Pre-combined contiguous [n_inv, n_bases] for single-matmul & MPS safety.
-            arrays[f"{basis_type}/{band}_inverse_matrix"] = np.ascontiguousarray((tr @ inv).T)
-            arrays[f"{basis_type}/{band}_pwl_range"] = np.array(
-                [bases["pwlRangeMin"], bases["pwlRangeMax"]], np.float64
-            )
-            arrays[f"{basis_type}/{band}_norm_range"] = np.array(
-                [bases["normRangeMin"], bases["normRangeMax"]], np.float64
-            )
+            arrays[f"{basis_type}/{band}_inverse_matrix"] = np.ascontiguousarray(inverse_matrix.T)
 
-    conv_file = ConverterDispatcher().build(release=release)
-    internal = get_bands_config(parse_config(conv_file))
-    for band, cfg in (("bp", internal.bpConfig), ("rp", internal.rpConfig)):
-        n = int(cfg.dimension)
-        tr = np.asarray(cfg.transformationMatrix, np.float64).reshape(
-            n, int(cfg.transformedSetDimension)
-        )
-        arrays[f"{band}_internal_range"] = np.array(cfg.range, np.float64)
-        arrays[f"{band}_internal_norm_range"] = np.array(cfg.normalizedRange, np.float64)
-        arrays[f"{band}_internal_transform"] = tr
-        arrays[f"{band}_internal_transform_T"] = np.ascontiguousarray(tr.T)
-        arrays[f"{band}_basis_function_id"] = np.array(int(cfg.uniqueId))
+    if is_dr4:
+        for band, correction in prepare_corrections().items():
+            arrays[f"input_correction/{band}/min"] = correction["mag_min"]
+            arrays[f"input_correction/{band}/max"] = correction["mag_max"]
+            arrays[f"input_correction/{band}/offsets"] = correction["corr"]
 
     with open(CONFIG / "config.yaml", encoding="utf-8") as f:
         cfg_yaml = yaml.safe_load(f)
     disp_cfg = cfg_yaml["core"][release]
     disp_path = CONFIG / disp_cfg["path"] / disp_cfg["dispersion_function"]
-    table = pd.read_csv(disp_path, comment="#", float_precision="round_trip")
+    table = pd.read_csv(disp_path, comment="#", **CSV_FLOAT_PRECISION_KWARGS)
     arrays["dispersion_function_wl"] = table["wl_nm"].to_numpy(np.float64)
     arrays["dispersion_function_bp_pwl"] = table["bp_pwl"].to_numpy(np.float64)
     arrays["dispersion_function_rp_pwl"] = table["rp_pwl"].to_numpy(np.float64)
@@ -123,9 +153,7 @@ def instrument_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
     sampling = load_xpsampling_from_file(nosamp_file)
     arrays["default_grid"] = np.asarray(grid, np.float64)
     # Store design already in [2, G, N] contiguous layout.
-    arrays["default_design"] = np.ascontiguousarray(
-        np.stack([np.asarray(sampling[b], np.float64).T for b in ("bp", "rp")])
-    )
+    arrays["default_design"] = _stack_designs(sampling)
     arrays["default_merge"] = np.stack([np.asarray(merge[b], np.float64) for b in ("bp", "rp")])
 
     bp_wl, rp_wl = _wl_ranges_for_release(release)
@@ -139,6 +167,8 @@ def instrument_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
         "solution_ids": list(release_solution_id.get(release, [])),
         "gaiaxpy_version": gaiaxpy.__version__,
     }
+    if is_dr4:
+        meta.update(basis_family="bspline", input_correction=True)
     return arrays, meta
 
 
@@ -148,35 +178,44 @@ def systems_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
     aliases: dict[str, str] = {}
     prefix = f"{release.upper()}_"
 
+    def store_system(key, system, bands, zero_points, offsets):
+        sys_file = system.get_system_file()
+        _, merge = load_xpmerge_from_file(sys_file)
+        arrays[f"{key}/design"] = _stack_designs(load_xpsampling_from_file(sys_file))
+        arrays[f"{key}/merge"] = np.stack([np.asarray(merge[b], np.float64) for b in ("bp", "rp")])
+        arrays[f"{key}/zero_points"] = np.asarray(zero_points, np.float64)
+        arrays[f"{key}/offsets"] = (
+            np.zeros(len(bands), np.float64) if offsets is None else np.asarray(offsets, np.float64)
+        )
+
     for member in PhotometricSystem:
         system = member.value
         if getattr(system, "release", release) != release:
             continue
-        sys_file = system.get_system_file()
-        _, merge = load_xpmerge_from_file(sys_file)
-        sampling = load_xpsampling_from_file(sys_file)
-        # Store design in [2, nb, N] contiguous layout.
-        arrays[f"{member.name}/design"] = np.ascontiguousarray(
-            np.stack([np.asarray(sampling[b], np.float64).T for b in ("bp", "rp")])
-        )
-        arrays[f"{member.name}/merge"] = np.stack(
-            [np.asarray(merge[b], np.float64) for b in ("bp", "rp")]
-        )
-        arrays[f"{member.name}/zero_points"] = np.asarray(member.get_zero_points(), np.float64)
-        offsets = member.get_offsets()
-        arrays[f"{member.name}/offsets"] = (
-            np.zeros(len(member.get_bands()), np.float64)
-            if offsets is None
-            else np.asarray(offsets, np.float64)
-        )
+        bands = list(member.get_bands())
+        store_system(member.name, system, bands, member.get_zero_points(), member.get_offsets())
         full_label = member.get_system_full_label()
-        meta[member.name] = {
+        info = meta[member.name] = {
             "label": member.get_system_label(),
             "full_label": full_label,
-            "bands": list(member.get_bands()),
+            "bands": bands,
             "standardised": type(system).__name__.startswith("Standardised"),
             "release": release,
         }
+        polynomial = member.get_polynomial_standardisation()
+        if polynomial is not None:
+            info["polynomial_standardisation"] = polynomial["bands"]
+        if release == "dr4" and info["label"] in VERSIONED_DR4_LABELS:
+            variant = create_system(
+                system.name, is_builtin=True, release=release, c5ppv_version="c5ppv200"
+            )
+            if list(variant.get_bands()) != bands:
+                raise ValueError(f"Gaia filter variant changes sample bands for {member.name}")
+            store_system(
+                f"{member.name}/c5ppv200", variant, bands,
+                variant.get_zero_points(), variant.get_offsets(),
+            )
+            info["c5ppv200"] = True
         if member.name.startswith(prefix):
             aliases[member.name[len(prefix) :]] = member.name
 
@@ -188,10 +227,10 @@ def systems_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
 
     correction = {}
     err_disp = ErrorCorrectorDispatcher()
-    corr_dir, _ = err_disp.resolve(release)
-    for path in sorted(Path(corr_dir).glob("DIDREQ-465-*-correction-factors.csv")):
+    corr_dir, pattern = err_disp.resolve(release)
+    for path in sorted(Path(corr_dir).glob(pattern.replace("{system}", "*"))):
         label = path.name.split("-")[2]
-        frame = pd.read_csv(path, comment="#", float_precision="round_trip")
+        frame = pd.read_csv(path, comment="#", **CSV_FLOAT_PRECISION_KWARGS)
         factor_columns = [c for c in frame.columns if c.startswith("factor_")]
         arrays[f"correction/{label}/min"] = frame["min_Gmag_bin"].to_numpy(np.float64)
         arrays[f"correction/{label}/max"] = frame["max_Gmag_bin"].to_numpy(np.float64)
@@ -230,7 +269,9 @@ def systems_for_release(release: str) -> tuple[dict[str, np.ndarray], dict]:
 
 
 if __name__ == "__main__":
-    for rel in RELEASES:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="append", choices=RELEASES)
+    for rel in parser.parse_args().release or RELEASES:
         rel_dir = OUT / rel
         rel_dir.mkdir(parents=True, exist_ok=True)
         inst_arrays, inst_meta = instrument_for_release(rel)

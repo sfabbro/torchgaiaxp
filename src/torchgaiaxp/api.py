@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from . import _assets
+from ._tensor import matmul
 from .archive import DEFAULT_ARCHIVE_SERVER, fetch_adql, fetch_source_ids
 from .io import XPBatch, from_dataframe, read_xp
 from .photometry import generate as _generate_photometry
@@ -39,7 +40,13 @@ _SUPPORTED_REQ_FUNCTIONS = {
     "apply_error_correction",
     "get_inverse_covariance_matrix",
     "get_inverse_square_root_covariance_matrix",
+    "inverse_covariance",
+    "inverse_square_root_covariance",
     "plot_spectra",
+    "simulate",
+    "load_epoch_spectra",
+    "evaluate_aij",
+    "evaluate_design",
 }
 
 
@@ -90,6 +97,28 @@ def get_required_columns(function) -> ColumnRequirements:
             optional={"source identification": ["source_id"]},
             notes=["DR3 correction tables are selected by default unless another release is specified."],
         )
+    if name == "simulate":
+        return ColumnRequirements(
+            function=name,
+            required=["source_id", "flux"],
+            notes=["Provide unique source IDs and energy flux on the supplied wavelength grid in nm."],
+        )
+    if name == "evaluate_design":
+        return ColumnRequirements(
+            function=name,
+            required=["bp_pwl_neighbour", "rp_pwl_neighbour"],
+        )
+    if name in {"load_epoch_spectra", "evaluate_aij"}:
+        band_fields = (
+            "pseudo_wavelength", "flux", "flux_error", "masked_samples", "gate",
+            "ac_window_centre", "ac_ce", "ac_rate",
+        )
+        return ColumnRequirements(
+            function=name,
+            required=["source_id", "transit_id", "window_class"] + [
+                f"{band}_{field}" for band in _assets.BANDS for field in band_fields
+            ],
+        )
 
     req = list(_MANDATORY_XP_COLS)
     if name != "apply_colour_equation":
@@ -128,12 +157,14 @@ def _load_xp_spectra(
     data_release: str | None = None,
     archive_server: str = DEFAULT_ARCHIVE_SERVER,
     device=None,
-    dtype: torch.dtype = torch.float64,
+    dtype: torch.dtype | None = None,
 ) -> XPSpectra:
     """Resolve any GaiaXPy input object (file, zip, hdfs, DataFrame, ADQL, source IDs, XPBatch, XPSpectra)."""
     if isinstance(input_object, XPSpectra):
+        if release is not None and _assets.parse_release(release) != input_object.release:
+            raise ValueError(f"input spectra are from {input_object.release!r}, conflicts with release={release!r}")
         xp = input_object.truncated(truncation) if truncation != input_object.truncation else input_object
-        if device is not None or dtype != xp.dtype:
+        if device is not None or (dtype is not None and dtype != xp.dtype):
             xp = xp.to(device=device, dtype=dtype)
         return xp
 
@@ -143,6 +174,7 @@ def _load_xp_spectra(
         import pandas as pd
 
         df = pd.DataFrame([input_object.tolist()], columns=input_object.index)
+        df.attrs = dict(getattr(input_object, "attrs", {}))
         batch = from_dataframe(df)
     elif _is_dataframe(input_object):
         batch = from_dataframe(input_object)
@@ -154,7 +186,7 @@ def _load_xp_spectra(
             password=password,
             credentials_file=credentials_file,
             archive_server=archive_server,
-            retrieval_type=retrieval_type or "XP_CONTINUOUS",
+            retrieval_type=retrieval_type,
             data_release=data_release,
         )
     elif isinstance(input_object, (str, Path)):
@@ -169,7 +201,7 @@ def _load_xp_spectra(
                 password=password,
                 credentials_file=credentials_file,
                 archive_server=archive_server,
-                retrieval_type=retrieval_type or "XP_CONTINUOUS",
+                retrieval_type=retrieval_type,
                 data_release=data_release,
             )
         else:
@@ -187,52 +219,126 @@ def _load_xp_spectra(
     )
 
 
-def _calibrate_or_convert_to_df(xp: XPSpectra, res: dict, *, is_convert: bool, with_correlation: bool | str):
+def _calibrate_or_convert_to_df(
+    xp: XPSpectra, res: dict, *, is_convert: bool, with_correlation: bool | str
+):
     import pandas as pd
 
     sids = (
-        xp.source_id.detach().cpu().numpy()
+        xp.source_id.detach().cpu().numpy().astype(np.int64, copy=False)
         if xp.source_id is not None
         else np.arange(len(xp), dtype=np.int64)
     )
-    flux = res["flux"].detach().cpu().numpy()
-    err = res["flux_error"].detach().cpu().numpy() if "flux_error" in res else None
-    has_cov = "covariance" in res
+    data: dict[str, np.ndarray | list]
+    selected = None
+    missing = None
+    if is_convert:
+        data_type, grid_key = "XpSampledSpectrum", "pseudo_wavelength"
+        present = xp.present.detach().cpu().numpy().reshape(-1)
+        data = {"source_id": sids.repeat(2), "xp": np.tile(["BP", "RP"], len(xp))}
+        if not present.all():
+            if xp.release == "dr4":
+                missing = np.flatnonzero(~present)
+            else:
+                selected = np.flatnonzero(present)
+                data = {key: values[selected] for key, values in data.items()}
+    else:
+        data_type, grid_key = "AbsoluteSampledSpectrum", "wavelength"
+        data = {"source_id": sids}
 
-    rows = []
-    if not is_convert:
-        for i in range(len(xp)):
-            row: dict = {"source_id": int(sids[i]), "flux": flux[i]}
-            if err is not None:
-                row["flux_error"] = err[i]
-            if has_cov:
-                row["correlation"] = pack_correlations(res["covariance"][i]).detach().cpu().numpy()
-            elif with_correlation == "factor" and "factor" in res:
-                row["factor"] = res["factor"][i].detach().cpu().numpy()
-            rows.append(row)
-        df = pd.DataFrame(rows)
-        df.attrs["data_type"] = "AbsoluteSampledSpectrum"
-        df.attrs["data_release"] = xp.release.upper()
-        grid = res["wavelength"].detach().cpu().numpy()
-        return df, grid
+    keys = [key for key in ("flux", "flux_error") if key in res]
+    if "covariance" not in res and with_correlation == "factor" and "factor" in res:
+        keys.append("factor")
+    for key in keys:
+        values = res[key].detach()
+        if is_convert:
+            values = values.flatten(0, 1)
+        array = values.cpu().numpy()
+        data[key] = list(array) if selected is None else [array[i] for i in selected]
 
-    for i in range(len(xp)):
-        for k, band in enumerate(("BP", "RP")):
-            if not bool(xp.present[i, k]):
-                continue
-            row = {"source_id": int(sids[i]), "xp": band, "flux": flux[i, k]}
-            if err is not None:
-                row["flux_error"] = err[i, k]
-            if has_cov:
-                row["correlation"] = pack_correlations(res["covariance"][i, k]).detach().cpu().numpy()
-            elif with_correlation == "factor" and "factor" in res:
-                row["factor"] = res["factor"][i, k].detach().cpu().numpy()
-            rows.append(row)
-    df = pd.DataFrame(rows)
-    df.attrs["data_type"] = "XpSampledSpectrum"
+    size = len(data["source_id"])
+    has_covariance = "covariance" in res
+    pack_factor = with_correlation is True and "factor" in res
+    if has_covariance or pack_factor:
+        matrices = res["covariance" if has_covariance else "factor"].detach()
+        if is_convert:
+            matrices = matrices.flatten(0, 1)
+        indices = (
+            None if selected is None else torch.as_tensor(selected, device=matrices.device)
+        )
+        n_grid = matrices.shape[-2]
+        # Keep temporary buffers to roughly one million packed entries per batch.
+        chunk_size = max(1, (1 << 20) // max(1, n_grid * (n_grid - 1) // 2))
+        packed = []
+        for start in range(0, size, chunk_size):
+            rows = slice(start, start + chunk_size)
+            chunk = (
+                matrices[rows] if indices is None else matrices.index_select(0, indices[rows])
+            )
+            if not has_covariance:
+                chunk = matmul(chunk, chunk.transpose(-1, -2))
+            packed.extend(pack_correlations(chunk).cpu().numpy())
+        data["correlation"] = packed
+        keys.append("correlation")
+        if is_convert and xp.release == "dr4":
+            sd = xp.standard_deviation
+            data["standard_deviation"] = (
+                np.full(size, np.nan)
+                if sd is None
+                else np.where(present, sd.detach().cpu().numpy().reshape(-1), np.nan)
+            )
+    if missing is not None:
+        for key in keys:
+            for row in missing:
+                data[key][row] = None
+
+    df = pd.DataFrame(data)
+    df.attrs["data_type"] = data_type
     df.attrs["data_release"] = xp.release.upper()
-    grid = res["pseudo_wavelength"].detach().cpu().numpy()
-    return df, grid
+    return df, res[grid_key].detach().cpu().numpy()
+
+
+def _sampled_dataframe(xp, sampling, *, is_convert, with_correlation, **options):
+    """Keep sampled covariance batches bounded, including indefinite archive inputs."""
+    import pandas as pd
+
+    method = "convert" if is_convert else "calibrate"
+    chunk_size = max(1, len(xp))
+    per_source = False
+    if with_correlation and xp.errors is not None:
+        if sampling is None:
+            n_grid = 600 if is_convert else _assets.instrument_array("default_grid", xp.release).size
+        else:
+            shape = sampling.shape if isinstance(sampling, torch.Tensor) else np.shape(sampling)
+            per_source = len(shape) == 2 and shape[0] != 1
+            n_grid = shape[-1] if shape else 1
+        # Per-source workspace includes the band and merged factors, coefficient
+        # correlation/Cholesky buffers, and covariance projection and packing.
+        n = xp.n_bases
+        factor_elements = 8 * n_grid * n + 12 * n**2
+        covariance_elements = (8 if is_convert else 4) * n_grid**2 if with_correlation is True else 0
+        bytes_per_source = xp.coefficients.element_size() * (factor_elements + covariance_elements)
+        chunk_size = max(1, (64 << 20) // max(1, bytes_per_source))
+
+    frames, grids = [], []
+    for start in range(0, max(1, len(xp)), chunk_size):
+        stop = start + chunk_size
+        spectra = xp[start:stop]
+        wavelengths = sampling[start:stop] if per_source else sampling
+        result = getattr(spectra, method)(wavelengths, with_correlation=with_correlation, **options)
+        if "covariance" in result:
+            result.pop("factor", None)
+        frame, grid = _calibrate_or_convert_to_df(
+            spectra, result, is_convert=is_convert, with_correlation=with_correlation
+        )
+        if start and spectra.source_id is None and len(frame):
+            frame["source_id"] += start
+        frames.append(frame)
+        grids.append(grid)
+        del result
+    if len(frames) == 1:
+        return frames[0], grids[0]
+    return pd.concat(frames, ignore_index=True), np.concatenate(grids) if per_source else grids[0]
 
 
 def _photometry_to_df(xp: XPSpectra, results: dict[str, dict]):
@@ -253,15 +359,34 @@ def _photometry_to_df(xp: XPSpectra, results: dict[str, dict]):
         flux = res["flux"].detach().cpu().numpy()
         mag = res["mag"].detach().cpu().numpy()
         err = res["flux_error"].detach().cpu().numpy() if res.get("flux_error") is not None else None
+        within_range = res.get("within_range", {})
         for j, band in enumerate(res["bands"]):
             data[f"{label}_mag_{band}"] = mag[:, j]
             data[f"{label}_flux_{band}"] = flux[:, j]
             if err is not None:
                 data[f"{label}_flux_error_{band}"] = err[:, j]
+            if band in within_range:
+                data[f"{label}_within_range_{band}"] = within_range[band].detach().cpu().numpy()
     df = pd.DataFrame(data)
     df.attrs["data_type"] = "Photometry"
     df.attrs["data_release"] = xp.release.upper()
     return df
+
+
+def _record_processing(frame, xp: XPSpectra, function: str, input_correction: bool, **options):
+    from . import __version__
+
+    frame.attrs["torchgaiaxp_metadata"] = {
+        "schema_version": 1,
+        "function": function,
+        "torchgaiaxp_version": __version__,
+        "data_release": xp.release,
+        "calibration_reference_version": _assets.instrument_meta(xp.release).get("gaiaxpy_version"),
+        "input_correction_requested": input_correction,
+        "input_already_corrected": xp.input_corrected,
+        "truncation": xp.truncation,
+        **options,
+    }
 
 
 def calibrate(
@@ -280,15 +405,20 @@ def calibrate(
     *,
     disable_info: bool = True,
     basis_type: str = "basic",
+    input_correction: bool = True,
     overwrite: bool = True,
     retrieval_type: str | None = None,
     data_release: str | None = None,
     archive_server: str = DEFAULT_ARCHIVE_SERVER,
     device=None,
-    dtype: torch.dtype = torch.float64,
+    dtype: torch.dtype | None = None,
     return_tensors: bool | None = None,
 ):
-    """GaiaXPy-compatible top-level ``calibrate`` (accepts files, ZIP, DataFrames, ADQL, source IDs, or ``XPSpectra``)."""
+    """GaiaXPy-compatible calibration of files, tables, archive inputs or spectra.
+
+    The default is the input spectra's dtype, or float64 for tables. MPS uses
+    float32 when a dtype is omitted and float64 would otherwise be selected.
+    """
     del disable_info
     is_xp = isinstance(input_object, XPSpectra)
     xp = _load_xp_spectra(
@@ -305,11 +435,22 @@ def calibrate(
         device=device,
         dtype=dtype,
     )
-    res = xp.calibrate(sampling=sampling, with_correlation=with_correlation, basis_type=basis_type)
     want_tensors = is_xp if return_tensors is None else return_tensors
-    if save_file or not want_tensors:
+    options = {"basis_type": basis_type, "input_correction": input_correction}
+    if want_tensors:
+        res = xp.calibrate(sampling, with_correlation=with_correlation, **options)
+    if not want_tensors:
+        df, grid = _sampled_dataframe(
+            xp, sampling, is_convert=False, with_correlation=with_correlation, **options
+        )
+    elif save_file:
         df, grid = _calibrate_or_convert_to_df(
             xp, res, is_convert=False, with_correlation=with_correlation
+        )
+    if save_file or not want_tensors:
+        _record_processing(
+            df, xp, "calibrate", input_correction, basis_type=basis_type,
+            with_correlation=with_correlation,
         )
         if save_file:
             write_output(
@@ -340,15 +481,20 @@ def convert(
     release: str | None = None,
     *,
     disable_info: bool = True,
+    input_correction: bool = True,
     overwrite: bool = True,
     retrieval_type: str | None = None,
     data_release: str | None = None,
     archive_server: str = DEFAULT_ARCHIVE_SERVER,
     device=None,
-    dtype: torch.dtype = torch.float64,
+    dtype: torch.dtype | None = None,
     return_tensors: bool | None = None,
 ):
-    """GaiaXPy-compatible top-level ``convert`` (accepts files, ZIP, DataFrames, ADQL, source IDs, or ``XPSpectra``)."""
+    """GaiaXPy-compatible conversion of files, tables, archive inputs or spectra.
+
+    The default is the input spectra's dtype, or float64 for tables. MPS uses
+    float32 when a dtype is omitted and float64 would otherwise be selected.
+    """
     del disable_info
     is_xp = isinstance(input_object, XPSpectra)
     xp = _load_xp_spectra(
@@ -364,12 +510,20 @@ def convert(
         device=device,
         dtype=dtype,
     )
-    res = xp.convert(sampling=sampling, with_correlation=with_correlation)
     want_tensors = is_xp if return_tensors is None else return_tensors
-    if save_file or not want_tensors:
+    if want_tensors:
+        res = xp.convert(sampling, with_correlation=with_correlation, input_correction=input_correction)
+    if not want_tensors:
+        df, grid = _sampled_dataframe(
+            xp, sampling, is_convert=True, with_correlation=with_correlation,
+            input_correction=input_correction,
+        )
+    elif save_file:
         df, grid = _calibrate_or_convert_to_df(
             xp, res, is_convert=True, with_correlation=with_correlation
         )
+    if save_file or not want_tensors:
+        _record_processing(df, xp, "convert", input_correction, with_correlation=with_correlation)
         if save_file:
             write_output(
                 df,
@@ -400,15 +554,21 @@ def generate(
     *,
     systems_=None,
     disable_info: bool = True,
+    input_correction: bool = True,
+    c5ppv_version: str | None = None,
     overwrite: bool = True,
     retrieval_type: str | None = None,
     data_release: str | None = None,
     archive_server: str = DEFAULT_ARCHIVE_SERVER,
     device=None,
-    dtype: torch.dtype = torch.float64,
+    dtype: torch.dtype | None = None,
     return_tensors: bool | None = None,
 ):
-    """GaiaXPy-compatible top-level ``generate`` (also supports direct ``generate(xp, 'DR3_SDSS')``)."""
+    """GaiaXPy-compatible synthetic photometry for files, tables or spectra.
+
+    The default is the input spectra's dtype, or float64 for tables. MPS uses
+    float32 when a dtype is omitted and float64 would otherwise be selected.
+    """
     del disable_info
     sys_arg = photometric_system if photometric_system is not None else systems_
     if sys_arg is None:
@@ -427,10 +587,17 @@ def generate(
         device=device,
         dtype=dtype,
     )
-    res = _generate_photometry(xp, sys_arg, error_correction=error_correction, truncation=truncation)
+    res = _generate_photometry(
+        xp, sys_arg, error_correction=error_correction, truncation=truncation,
+        input_correction=input_correction, c5ppv_version=c5ppv_version,
+    )
     want_tensors = is_xp if return_tensors is None else return_tensors
     if save_file or not want_tensors:
         df = _photometry_to_df(xp, res)
+        _record_processing(
+            df, xp, "generate", input_correction, systems=list(res),
+            error_correction=error_correction, c5ppv_version=c5ppv_version,
+        )
         if save_file:
             write_output(
                 df,

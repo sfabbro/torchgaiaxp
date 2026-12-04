@@ -95,25 +95,25 @@ def test_variable_n_bases_and_release_registry(tmp_path):
 
     # Register synthetic DR4 release copied from DR3 assets with distinct solution_id
     dr3_dir = tg._assets._asset_path("dr3", "instrument.json").parent
-    dr4_dir = tmp_path / "dr4"
+    dr4_dir = tmp_path / "dr4_test"
     dr4_dir.mkdir()
     for fname in ("instrument.npz", "systems.npz", "systems.json"):
         (dr4_dir / fname).write_bytes((dr3_dir / fname).read_bytes())
     meta = json.loads((dr3_dir / "instrument.json").read_text())
-    meta["release"] = "dr4"
+    meta["release"] = "dr4_test"
     meta["solution_ids"] = ["8999999999999999999"]
     (dr4_dir / "instrument.json").write_text(json.dumps(meta))
-    register_release("dr4", dr4_dir)
-    assert "dr4" in tg.available_releases()
+    register_release("dr4_test", dr4_dir)
+    assert "dr4_test" in tg.available_releases()
 
     dr4_batch = make_batch(2, realistic=False)
     dr4_batch.solution_id = np.array([8999999999999999999, 8999999999999999999], dtype=np.int64)
     xp4 = XPSpectra.from_batch(dr4_batch)
-    assert xp4.release == "dr4"
+    assert xp4.release == "dr4_test"
     assert torch.isfinite(xp4.calibrate()["flux"]).all()
     with pytest.raises(ValueError, match="conflicts"):
         XPSpectra.from_batch(dr4_batch, release="dr3")
-    tg._assets._EXTRA_RELEASES.pop("dr4", None)
+    tg._assets._EXTRA_RELEASES.pop("dr4_test", None)
 
 
 def test_epoch_spectra_workflow(tmp_path):

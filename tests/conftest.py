@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
 import torch
 
 from torchgaiaxp import Function, XPSpectra
+from torchgaiaxp._tensor import _mps_runtime_error
 from torchgaiaxp.io import N_BASES, N_CORR, XPBatch
+
+os.environ.setdefault("MPLBACKEND", "Agg")
 
 
 def planck(temperature: float):
@@ -80,12 +85,5 @@ def batch() -> XPBatch:
     return make_batch()
 
 
-DEVICES = (
-    ["cpu"]
-    + (["cuda"] if torch.cuda.is_available() else [])
-    + (
-        ["mps"]
-        if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()
-        else []
-    )
-)
+MPS_AVAILABLE = torch.backends.mps.is_available() and _mps_runtime_error() is None
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else []) + (["mps"] if MPS_AVAILABLE else [])

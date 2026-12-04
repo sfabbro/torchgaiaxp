@@ -1,49 +1,39 @@
-name: CI
+name: MPS CI verification
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: [ci/mps-audit-20261204]
 
 permissions:
   contents: read
 
 jobs:
-  lint-and-test:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+  mps-test:
+    runs-on: macos-15
+    env:
+      PYTORCH_ENABLE_MPS_FALLBACK: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
       - name: Install dependencies
-        run: python -m pip install -e ".[dev]"
-      - name: Lint with ruff
-        run: ruff check src tests scripts
-      - name: Run test suite
-        run: pytest -v
+        # PyTorch 2.15 rejects GitHub's paravirtual Metal GPU (pytorch/pytorch#202529).
+        run: python -m pip install -e ".[dev]" "torch==2.14.1"
+      - name: Require an operational Metal device
+        run: |
+          python - <<'PY'
+          import torch
+          from torchgaiaxp._tensor import check_mps_device
 
-  package:
-    needs: lint-and-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build sdist and wheel
-        run: |
-          python -m pip install build twine
-          python -m build
-      - name: Check distribution metadata
-        run: twine check --strict dist/*
-      - name: Smoke test wheel install
-        run: |
-          python -m venv "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke/bin/python" -m pip install dist/*.whl
-          "$RUNNER_TEMP/smoke/bin/python" -c "import torchgaiaxp as tg; assert tg.available_releases() == ('dr3',); assert len(tg.systems()) == 28"
+          check_mps_device("mps")
+          if not torch.backends.mps.is_available():
+              raise SystemExit("This job requires an operational MPS device.")
+          values = torch.tensor([[1.0, 2.0]], device="mps")
+          result = values @ values.T.contiguous()
+          assert result.device.type == "mps"
+          torch.testing.assert_close(result.cpu(), torch.tensor([[5.0]]))
+          print(f"PyTorch {torch.__version__} exercised MPS")
+          PY
+      - name: Run test suite
+        run: python -m pytest -v

@@ -30,6 +30,7 @@ from ._assets import (
     parse_release,
     tensor,
 )
+from ._tensor import check_mps_device, matmul
 
 
 def _check_band(band: str) -> str:
@@ -51,18 +52,23 @@ def hermite_functions(x: Tensor, n: int) -> Tensor:
 
 
 def bspline(x: Tensor, knots: Tensor, coeffs: Tensor, degree: int) -> Tensor:
-    """FITPACK ``splev(x, (t, c, k), ext=0)``: de Boor, extrapolating the end pieces."""
+    """Evaluate a B-spline by de Boor, extrapolating the end polynomial pieces.
+
+    Coefficients may be ``[N]`` or ``[N, M]`` for ``M`` splines with shared knots.
+    """
     t, c, k = knots, coeffs, int(degree)
     n = t.numel() - k - 1
     # Interval index i with t[i] <= x < t[i+1], restricted to [k, n-1].
     i = torch.searchsorted(t.contiguous(), x.detach().contiguous(), right=True) - 1
     i = i.clamp(k, n - 1)
-    d = [c[(i - k + j).clamp(0, c.numel() - 1)] for j in range(k + 1)]
+    d = [c[i - k + j] for j in range(k + 1)]
     for r in range(1, k + 1):
         for j in range(k, r - 1, -1):
             left = t[i + j - k]
             right = t[i + 1 + j - r]
             alpha = (x - left) / (right - left)
+            if c.ndim == 2:
+                alpha = alpha.unsqueeze(-1)
             d[j] = (1.0 - alpha) * d[j - 1] + alpha * d[j]
     return d[k]
 
@@ -116,29 +122,48 @@ def absolute_design(
     b = _check_band(band)
     rel = parse_release(release)
     bt = basis_type.lower()
-    allowed = instrument_meta(rel).get("basis_types", ["basic"])
+    meta = instrument_meta(rel)
+    allowed = meta.get("basis_types", ["basic"])
     if bt not in allowed:
         raise ValueError(f"basis_type {basis_type!r} not supported for release {rel!r}; allowed: {allowed}")
     wl = wavelength
+    check_mps_device(wl.device)
     kw = {"device": wl.device, "dtype": wl.dtype, "release": rel}
     if weight is None:
         weight = merge_weights(wl, release=rel)[0 if b == "bp" else 1]
+    wl_nan = torch.isnan(wl)
+    if meta.get("basis_family") == "bspline":
+        active = (weight > 0) & (wl > 0)
+        safe_wl = torch.where(active, wl, meta[f"{b}_wl"][0])
+        x = _spline(b, "dispersion", safe_wl, release=rel, basis_type=bt)
+        inv_mat = tensor("instrument", f"{bt}/{b}_inverse_matrix", **kw)
+        knots = tensor("instrument", f"{b}_internal_knots", **kw)
+        degree = int(tensor("instrument", f"{b}_internal_degree", release=rel))
+        design = bspline(x, knots, inv_mat, degree)
+        response = _spline(b, "response", safe_wl, release=rel, basis_type=bt)
+        use = active & (response.abs() > torch.finfo(wl.dtype).tiny)
+        safe_response = torch.where(use, response, 1.0)
+        norm = torch.where(use, HC / safe_wl / safe_response, 0.0)
+        out = design * norm.unsqueeze(-1)
+        return torch.where(wl_nan.unsqueeze(-1), torch.nan, out)
     pwl_range = tensor("instrument", f"{bt}/{b}_pwl_range", **kw)
     norm_range = tensor("instrument", f"{bt}/{b}_norm_range", **kw)
     scale = (norm_range[1] - norm_range[0]) / (pwl_range[1] - pwl_range[0])
     offset = norm_range[0] - pwl_range[0] * scale
-    x = _spline(b, "dispersion", wl, release=rel, basis_type=bt) * scale + offset
+    active = (weight > 0) & (wl > 0)
+    safe_wl = torch.where(active, wl, meta[f"{b}_wl"][0])
+    x = _spline(b, "dispersion", safe_wl, release=rel, basis_type=bt) * scale + offset
     inv_mat = tensor("instrument", f"{bt}/{b}_inverse_matrix", **kw)  # [n_inv, n_bases], contiguous
-    hermite = hermite_functions(x, inv_mat.shape[0]) * (weight > 0).unsqueeze(-1)
-    design = hermite @ inv_mat  # [..., n_bases]
-    response = _spline(b, "response", wl, release=rel, basis_type=bt)
+    hermite = hermite_functions(x, inv_mat.shape[0]) * active.unsqueeze(-1)
+    design = matmul(hermite, inv_mat)  # [..., n_bases]
+    response = _spline(b, "response", safe_wl, release=rel, basis_type=bt)
     # GaiaXPy: norm = hc / (A r lambda) where r > 0, else 0. Guard both response and wl
     # so autograd stays finite even if wl == 0 or response <= 0.
-    use = (response > 0) & (weight > 0) & (wl > 0)
+    use = (response > 0) & active
     safe_r = torch.where(use, response, torch.ones_like(response))
-    safe_wl = torch.where(use, wl, torch.ones_like(wl))
     norm = torch.where(use, HC / (TELESCOPE_PUPIL_AREA * safe_r * safe_wl), 0.0)
-    return design * norm.unsqueeze(-1)
+    out = design * norm.unsqueeze(-1)
+    return torch.where(wl_nan.unsqueeze(-1), torch.nan, out)
 
 
 def internal_design(
@@ -147,14 +172,19 @@ def internal_design(
     *,
     release: str = DEFAULT_RELEASE,
 ) -> Tensor:
-    """Internally calibrated Hermite bases ``[..., N]`` at pseudo-wavelengths."""
+    """Internally calibrated Hermite (DR3) or B-spline (DR4) bases ``[..., N]``."""
     b = _check_band(band)
     rel = parse_release(release)
     pwl = pseudo_wavelength
+    check_mps_device(pwl.device)
     kw = {"device": pwl.device, "dtype": pwl.dtype, "release": rel}
+    transform_t = tensor("instrument", f"{b}_internal_transform_T", **kw)
+    if instrument_meta(rel).get("basis_family") == "bspline":
+        knots = tensor("instrument", f"{b}_internal_knots", **kw)
+        degree = int(tensor("instrument", f"{b}_internal_degree", release=rel))
+        return bspline(pwl, knots, transform_t, degree)
     low_high = tensor("instrument", f"{b}_internal_range", **kw)
     nlow_nhigh = tensor("instrument", f"{b}_internal_norm_range", **kw)
     scale = (nlow_nhigh[1] - nlow_nhigh[0]) / (low_high[1] - low_high[0])
     x = pwl * scale + (nlow_nhigh[0] - low_high[0] * scale)
-    transform_t = tensor("instrument", f"{b}_internal_transform_T", **kw)
-    return hermite_functions(x, transform_t.shape[0]) @ transform_t
+    return matmul(hermite_functions(x, transform_t.shape[0]), transform_t)

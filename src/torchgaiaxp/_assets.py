@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from ._tensor import from_host
+
 BANDS = ("bp", "rp")
 DEFAULT_RELEASE = "dr3"
 BP_WL = (330.0, 643.0)
@@ -28,9 +30,15 @@ def register_cache_clearer(fn) -> None:
     _CACHE_CLEARERS.append(fn)
 
 
+def _normalize_release(release: str) -> str:
+    return str(release).strip().lower().removeprefix("gaia ")
+
+
 def register_release(release: str, asset_dir: str | Path) -> None:
     """Register an external directory of release assets (e.g. a DR4 pre-release)."""
-    rel = release.lower()
+    rel = _normalize_release(release)
+    if not rel:
+        raise ValueError(f"invalid Gaia release {release!r}")
     path = Path(asset_dir)
     if not (path / "instrument.json").is_file():
         raise FileNotFoundError(f"Expected instrument.json in {path}")
@@ -42,24 +50,26 @@ def register_release(release: str, asset_dir: str | Path) -> None:
         clear()
 
 
-def available_releases() -> tuple[str, ...]:
-    """Return all packaged (and registered) Gaia data release labels."""
+@cache
+def _packaged_releases() -> frozenset[str]:
     root = resources.files("torchgaiaxp") / "_assets"
-    found = {
+    return frozenset(
         entry.name
         for entry in root.iterdir()
         if entry.is_dir() and (entry / "instrument.json").is_file()
-    }
-    found.update(_EXTRA_RELEASES.keys())
-    return tuple(sorted(found))
+    )
+
+
+def available_releases() -> tuple[str, ...]:
+    """Return all packaged (and registered) Gaia data release labels."""
+    return tuple(sorted(_packaged_releases().union(_EXTRA_RELEASES)))
 
 
 def parse_release(release: str | None) -> str:
     """Normalize and validate a Gaia data release label (default ``'dr3'``)."""
-    rel = DEFAULT_RELEASE if release is None else str(release).lower()
-    known = available_releases()
-    if rel not in known:
-        raise ValueError(f"unknown Gaia release {release!r}; available: {list(known)}")
+    rel = DEFAULT_RELEASE if release is None else _normalize_release(release)
+    if rel not in _EXTRA_RELEASES and rel not in _packaged_releases():
+        raise ValueError(f"unknown Gaia release {release!r}; available: {list(available_releases())}")
     return rel
 
 
@@ -112,61 +122,79 @@ def n_bases_for_release(band: str | None = None, release: str = DEFAULT_RELEASE)
     return int(nb[b])
 
 
+def _positive_integers(values) -> set[int]:
+    if isinstance(values, torch.Tensor):
+        valid = torch.isfinite(values) & (values > 0)
+        unique = values.detach()[valid].unique().tolist()
+    else:
+        valid = np.isfinite(values) & (values > 0)
+        unique = np.unique(values[valid])
+    return {int(value) for value in unique}
+
+
 def resolve_release(
     solution_id=None,
     n_parameters=None,
     release: str | None = None,
+    *,
+    allow_unresolved: bool = False,
 ) -> str:
     """Resolve and validate Gaia release from explicit arg, solution_id, or n_parameters."""
     explicit = None if release is None else parse_release(release)
-    releases = available_releases()
+    instruments = {rel: instrument_meta(rel) for rel in available_releases()}
+    detected = None
+    vals: set[str] = set()
 
     if solution_id is not None:
-        arr = np.asarray(solution_id)
-        vals = {str(int(v)) for v in arr.reshape(-1) if np.isfinite(v)}
-        if vals:
-            sol_map = {
-                rel: set(instrument_meta(rel).get("solution_ids", ()))
-                for rel in releases
-            }
-            known_sols = set().union(*sol_map.values())
-            unknown = vals - known_sols
-            if not unknown:
-                matched = {rel for rel, sids in sol_map.items() if vals & sids}
-                if len(matched) > 1:
-                    raise ValueError(f"input mixes solution_ids from multiple releases: {sorted(matched)}")
-                if len(matched) == 1:
-                    detected = next(iter(matched))
-                    if explicit is not None and detected != explicit:
-                        raise ValueError(
-                            f"input solution_id corresponds to {detected!r}, conflicts with release={explicit!r}"
-                        )
-                    return detected
+        arr = solution_id if isinstance(solution_id, torch.Tensor) else np.asarray(solution_id)
+        vals = {str(value) for value in _positive_integers(arr)}
+        matched = {
+            rel for rel, meta in instruments.items() if vals.intersection(meta.get("solution_ids", ()))
+        }
+        if len(matched) > 1:
+            raise ValueError(f"input mixes solution_ids from multiple releases: {sorted(matched)}")
+        if matched:
+            detected = next(iter(matched))
+            if explicit is not None and detected != explicit:
+                raise ValueError(
+                    f"input solution_id corresponds to {detected!r}, conflicts with release={explicit!r}"
+                )
 
     if n_parameters is not None:
-        arr = np.asarray(n_parameters)
-        if arr.ndim == 1 and arr.size == 2:
+        arr = n_parameters if isinstance(n_parameters, torch.Tensor) else np.asarray(n_parameters)
+        if arr.ndim == 1 and arr.shape[0] == 2:
             arr = arr[None, :]
         if arr.ndim >= 2 and arr.shape[-1] == 2:
-            bp_vals = {int(v) for v in arr[..., 0].reshape(-1) if np.isfinite(v) and v > 0}
-            rp_vals = {int(v) for v in arr[..., 1].reshape(-1) if np.isfinite(v) and v > 0}
+            bp_vals = _positive_integers(arr[..., 0])
+            rp_vals = _positive_integers(arr[..., 1])
             if bp_vals or rp_vals:
                 matched = set()
-                for rel in releases:
-                    nb = instrument_meta(rel)["n_bases"]
+                for rel, meta in instruments.items():
+                    nb = meta["n_bases"]
                     if (not bp_vals or bp_vals == {int(nb["bp"])}) and (
                         not rp_vals or rp_vals == {int(nb["rp"])}
                     ):
                         matched.add(rel)
+                supported_bp = {int(meta["n_bases"]["bp"]) for meta in instruments.values()}
+                supported_rp = {int(meta["n_bases"]["rp"]) for meta in instruments.values()}
+                known_width = bool(bp_vals & supported_bp or rp_vals & supported_rp)
+                if not matched and (explicit or detected or known_width or len(bp_vals) > 1 or len(rp_vals) > 1):
+                    raise ValueError(
+                        "input has incompatible Gaia release n_parameters "
+                        f"(BP={sorted(bp_vals)}, RP={sorted(rp_vals)})"
+                    )
+                release_hint = explicit or detected
+                if matched and release_hint is not None and release_hint not in matched:
+                    raise ValueError(
+                        f"input n_parameters corresponds to {sorted(matched)}, "
+                        f"conflicts with release={release_hint!r}"
+                    )
                 if len(matched) == 1:
                     detected = next(iter(matched))
-                    if explicit is not None and detected != explicit:
-                        raise ValueError(
-                            f"input n_parameters corresponds to {detected!r}, conflicts with release={explicit!r}"
-                        )
-                    return detected
 
-    return explicit if explicit is not None else DEFAULT_RELEASE
+    if vals and explicit is None and detected is None and not allow_unresolved:
+        raise ValueError("Cannot infer the Gaia release from solution_id. Supply release explicitly.")
+    return explicit or detected or DEFAULT_RELEASE
 
 
 def resolve_system_name(name: str, release: str | None = None) -> tuple[str, str]:
@@ -196,6 +224,14 @@ def system_array(key: str, release: str = DEFAULT_RELEASE) -> np.ndarray:
     return _npz(parse_release(release), "systems.npz")[key]
 
 
+def system_asset_key(canonical: str, info: dict, c5ppv_version: str | None = None) -> str:
+    if c5ppv_version not in (None, "c5ppv200", "c5ppv221"):
+        raise ValueError("c5ppv_version must be 'c5ppv200' or 'c5ppv221'")
+    if c5ppv_version == "c5ppv200" and info.get("c5ppv200"):
+        return f"{canonical}/c5ppv200"
+    return canonical
+
+
 def tensor(
     store: str,
     key: str,
@@ -203,13 +239,15 @@ def tensor(
     dtype=torch.float64,
     release: str = DEFAULT_RELEASE,
 ) -> torch.Tensor:
-    """An asset as a contiguous tensor on ``device``/``dtype``, converted once and cached."""
+    """Cache an owned, contiguous tensor for a given asset, device and dtype."""
     rel = parse_release(release)
     device = torch.device(device) if device is not None else torch.device("cpu")
     cache_key = (rel, store, key, str(device), dtype)
     hit = _TENSORS.get(cache_key)
     if hit is None:
-        array = instrument_array(key, rel) if store == "instrument" else system_array(key, rel)
-        hit = torch.as_tensor(array, dtype=dtype).to(device).contiguous()
+        array = _npz(rel, f"{store}.npz")[key]
+        # The constants are shared across inference and differentiable workflows.
+        with torch.inference_mode(False):
+            hit = from_host(array, device=device, dtype=dtype).contiguous()
         _TENSORS[cache_key] = hit
     return hit

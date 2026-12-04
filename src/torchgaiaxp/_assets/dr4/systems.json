@@ -1,0 +1,1171 @@
+{
+ "DR4_DES": {
+  "bands": [
+   "g",
+   "r",
+   "i",
+   "z",
+   "Y"
+  ],
+  "full_label": "DR4_Des",
+  "label": "Des",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_DES_Std": {
+  "bands": [
+   "g",
+   "r",
+   "i",
+   "z",
+   "Y"
+  ],
+  "full_label": "DR4_DesStd",
+  "label": "DesStd",
+  "polynomial_standardisation": {
+   "Y": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.9",
+      "expression": "band_mag - 0.06338521"
+     },
+     {
+      "expression": "band_mag + (-0.00411413 * bp_rp + 0.07902799) + (0.01996175 * g_mag - 0.34063179) - 0.007"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.9) & (g_mag < 20.0)"
+   },
+   "g": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.9",
+      "expression": "band_mag + 1.77841016e-02"
+     },
+     {
+      "expression": "band_mag + (-0.00320393 * power(bp_rp, 3) + 0.0087147 * power(bp_rp, 2) - 0.008407 * bp_rp - 0.00923204) + (-3.56436664e-05 * power(g_mag, 6) + 3.54442283e-03 * power(g_mag, 5) - 1.46807269e-01 * power(g_mag, 4) + 3.24197613 * power(g_mag, 3) - 4.02597352e+01 * power(g_mag, 2) + 2.66573079e+02 * g_mag - 7.35237719e+02)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.9) & (g_mag < 20.0)"
+   },
+   "i": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.9",
+      "expression": "band_mag + 2.15281963e-03"
+     },
+     {
+      "expression": "band_mag + (-0.00316349 * bp_rp + 0.00251643) + (-5.77366414e-05 * power(g_mag, 5) + 4.75698052e-03 * power(g_mag, 4) - 1.55908705e-01 * power(g_mag, 3) + 2.53982795 * power(g_mag, 2) - 2.05586728e+01 * g_mag + 6.61377324e+01)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.9) & (g_mag < 20.0)"
+   },
+   "r": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.9",
+      "expression": "band_mag + 6.90211219e-03"
+     },
+     {
+      "expression": "band_mag + (-0.00504355 * bp_rp - 0.00287021) + (-1.68188590e-05 * power(g_mag, 6) + 1.63922787e-03 * power(g_mag, 5) - 6.62866786e-02 * power(g_mag, 4) + 1.42329997 * power(g_mag, 3) - 1.71126068e+01 * power(g_mag, 2) + 1.09220327e+02 * g_mag - 2.89046132e+02)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.9) & (g_mag < 20.0)"
+   },
+   "z": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.9",
+      "expression": "band_mag - 6.63413036e-03"
+     },
+     {
+      "expression": "band_mag + (0.00157689 * bp_rp + 0.00477466) + (0.00224289 * g_mag - 0.03778533)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.9) & (g_mag < 20.0)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_Els_Custom_W09_S2": {
+  "bands": [
+   "Halpha",
+   "Hbeta",
+   "O3",
+   "CHalpha",
+   "CHbeta",
+   "CO3",
+   "r",
+   "i"
+  ],
+  "full_label": "DR4_ElsCustomW09S2",
+  "label": "ElsCustomW09S2",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Euclid_VIS": {
+  "bands": [
+   "VIS"
+  ],
+  "full_label": "DR4_EuclidVis",
+  "label": "EuclidVis",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Gaia_2": {
+  "bands": [
+   "C1B431",
+   "C1B556",
+   "C1B655",
+   "C1B768",
+   "C1B916",
+   "C1M326",
+   "C1M344",
+   "C1M379",
+   "C1M395",
+   "C1M410",
+   "C1M467",
+   "C1M506",
+   "C1M515",
+   "C1M549",
+   "C1M656",
+   "C1M716",
+   "C1M747",
+   "C1M825",
+   "C1M861",
+   "C1M965"
+  ],
+  "full_label": "DR4_Gaia2",
+  "label": "Gaia2",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Gaia_AB": {
+  "bands": [
+   "BP",
+   "G",
+   "RP",
+   "RVS"
+  ],
+  "c5ppv200": true,
+  "full_label": "DR4_GaiaAb",
+  "label": "GaiaAb",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Gaia_GAIA": {
+  "bands": [
+   "BP",
+   "G",
+   "RP",
+   "RVS"
+  ],
+  "c5ppv200": true,
+  "full_label": "DR4_GaiaGaia",
+  "label": "GaiaGaia",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Gaia_Vega": {
+  "bands": [
+   "BP",
+   "G",
+   "RP",
+   "RVS"
+  ],
+  "c5ppv200": true,
+  "full_label": "DR4_GaiaVega",
+  "label": "GaiaVega",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_HST_ACSWFC": {
+  "bands": [
+   "f435w",
+   "f475w",
+   "f550m",
+   "f555w",
+   "f606w",
+   "f625w",
+   "f775w",
+   "f814w",
+   "f850lp"
+  ],
+  "full_label": "DR4_HstAcswfc",
+  "label": "HstAcswfc",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_HST_HUGS": {
+  "bands": [
+   "f438w",
+   "f606w",
+   "f814w"
+  ],
+  "full_label": "DR4_HstHugs",
+  "label": "HstHugs",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_HST_HUGS_Std": {
+  "bands": [
+   "f438w",
+   "f606w",
+   "f814w"
+  ],
+  "full_label": "DR4_HstHugsStd",
+  "label": "HstHugsStd",
+  "polynomial_standardisation": {
+   "f438w": {
+    "correction": [
+     {
+      "expression": "band_mag"
+     }
+    ]
+   },
+   "f606w": {
+    "correction": [
+     {
+      "condition": "g_mag <= 11.0",
+      "expression": "band_mag - 1.98059963e-03"
+     },
+     {
+      "expression": "band_mag + (0.0135016 * power(bp_rp, 2) - 0.00935515 * bp_rp - 0.03323602) + (-0.0007043 * power(g_mag, 2) + 0.01949 * g_mag - 0.13138957)"
+     }
+    ],
+    "range": "(bp_rp > -0.1) & (bp_rp < 2.0) & (g_mag > 11.0) & (g_mag < 19.0)"
+   },
+   "f814w": {
+    "correction": [
+     {
+      "condition": "g_mag <= 11.0",
+      "expression": "band_mag"
+     },
+     {
+      "expression": "band_mag + (0.01776741 * bp_rp - 0.03503444)"
+     }
+    ],
+    "range": "(bp_rp > -0.1) & (bp_rp < 2.0) & (g_mag > 11.0) & (g_mag < 19.0)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_HST_WFC3UVIS": {
+  "bands": [
+   "f336w",
+   "f343n",
+   "f350lp",
+   "f390m",
+   "f390w",
+   "f395n",
+   "f410m",
+   "f438w",
+   "f467m",
+   "f475w",
+   "f475x",
+   "f547m",
+   "f555w",
+   "f600lp",
+   "f606w",
+   "f621m",
+   "f625w",
+   "f657n",
+   "f665n",
+   "f673n",
+   "f680n",
+   "f689m",
+   "f763m",
+   "f775w",
+   "f814w",
+   "f845m",
+   "f850lz",
+   "f373n",
+   "f469n",
+   "f487n",
+   "f502n",
+   "f631n",
+   "f645n",
+   "f656n",
+   "f658n"
+  ],
+  "full_label": "DR4_HstWfc3uvis",
+  "label": "HstWfc3uvis",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_HST_WFPC2": {
+  "bands": [
+   "f300w",
+   "f336w",
+   "f380w",
+   "f410m",
+   "f439w",
+   "f450w",
+   "f467m",
+   "f547m",
+   "f555w",
+   "f569w",
+   "f606w",
+   "f622w",
+   "f675w",
+   "f702w",
+   "f785lp",
+   "f791w",
+   "f814w",
+   "f850lp"
+  ],
+  "full_label": "DR4_HstWfpc2",
+  "label": "HstWfpc2",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_H_Custom": {
+  "bands": [
+   "Hbeta_1.0",
+   "Hbeta_2.0",
+   "Hbeta_3.0",
+   "Hbeta_4.0",
+   "Hbeta_5.0",
+   "Hbeta_6.0",
+   "Hbeta_7.0",
+   "Hbeta_8.0",
+   "Hbeta_9.0",
+   "Hbeta_10.0",
+   "Hbeta_11.0",
+   "Hbeta_12.0",
+   "Hbeta_13.0",
+   "Hbeta_14.0",
+   "Hbeta_15.0",
+   "Hbeta_16.0",
+   "Hbeta_17.0",
+   "Hbeta_18.0",
+   "Hbeta_19.0",
+   "Hbeta_20.0",
+   "Hbeta_21.0",
+   "Hbeta_22.0",
+   "Hbeta_23.0",
+   "Hbeta_24.0",
+   "Hbeta_25.0",
+   "Halpha_1.0",
+   "Halpha_2.0",
+   "Halpha_3.0",
+   "Halpha_4.0",
+   "Halpha_5.0",
+   "Halpha_6.0",
+   "Halpha_7.0",
+   "Halpha_8.0",
+   "Halpha_9.0",
+   "Halpha_10.0",
+   "Halpha_11.0",
+   "Halpha_12.0",
+   "Halpha_13.0",
+   "Halpha_14.0",
+   "Halpha_15.0",
+   "Halpha_16.0",
+   "Halpha_17.0",
+   "Halpha_18.0",
+   "Halpha_19.0",
+   "Halpha_20.0",
+   "Halpha_21.0",
+   "Halpha_22.0",
+   "Halpha_23.0",
+   "Halpha_24.0",
+   "Halpha_25.0"
+  ],
+  "full_label": "DR4_HCustom",
+  "label": "HCustom",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Halpha_Custom": {
+  "bands": [
+   "Halpha01nm",
+   "Halpha02nm",
+   "Halpha03nm",
+   "Halpha04nm",
+   "Halpha05nm",
+   "Halpha06nm",
+   "Halpha07nm",
+   "Halpha08nm",
+   "Halpha09nm",
+   "Halpha10nm"
+  ],
+  "full_label": "DR4_HalphaCustom",
+  "label": "HalphaCustom",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Halpha_Custom_AB": {
+  "bands": [
+   "Halpha01nm",
+   "Halpha02nm",
+   "Halpha03nm",
+   "Halpha04nm",
+   "Halpha05nm",
+   "Halpha06nm",
+   "Halpha07nm",
+   "Halpha08nm",
+   "Halpha09nm",
+   "Halpha10nm"
+  ],
+  "full_label": "DR4_HalphaCustomAb",
+  "label": "HalphaCustomAb",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Hipparcos_Tycho": {
+  "bands": [
+   "Hp",
+   "BT",
+   "VT"
+  ],
+  "full_label": "DR4_HipparcosTycho",
+  "label": "HipparcosTycho",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_IPHAS": {
+  "bands": [
+   "Ha",
+   "r",
+   "i"
+  ],
+  "full_label": "DR4_Iphas",
+  "label": "Iphas",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_JKC": {
+  "bands": [
+   "U",
+   "B",
+   "V",
+   "R",
+   "I"
+  ],
+  "full_label": "DR4_Jkc",
+  "label": "Jkc",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_JKC_Std": {
+  "bands": [
+   "U",
+   "B",
+   "V",
+   "R",
+   "I"
+  ],
+  "full_label": "DR4_JkcStd",
+  "label": "JkcStd",
+  "polynomial_standardisation": {
+   "B": {
+    "correction": [
+     {
+      "condition": "g_mag < 10.0",
+      "expression": "band_mag + 0.01348495"
+     },
+     {
+      "expression": "band_mag + (-0.00031385 * power(g_mag, 2) + 0.00785374 * g_mag - 0.03362766) + (0.01075018 * power(bp_rp, 3) - 0.03299112 * power(bp_rp, 2) + 0.02009444 * bp_rp + 0.00315546)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 2.8) & (g_mag > 10.0) & (g_mag < 18.8)"
+   },
+   "I": {
+    "correction": [
+     {
+      "condition": "g_mag < 10.0",
+      "expression": "band_mag + 0.00077732"
+     },
+     {
+      "expression": "band_mag + 0.00077732 + (-0.00126689 * bp_rp + 0.00110905)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 2.8) & (g_mag > 10.0) & (g_mag < 18.8)"
+   },
+   "R": {
+    "correction": [
+     {
+      "condition": "g_mag < 11.7",
+      "expression": "band_mag + 0.0125286"
+     },
+     {
+      "condition": "(g_mag >= 11.7) & (bp_rp >= 0.0)",
+      "expression": "band_mag + (-0.00124595 * g_mag + 0.0271277) + (0.00393088 * bp_rp - 0.00439897)"
+     },
+     {
+      "condition": "(g_mag >= 11.7) & (bp_rp < 0.0)",
+      "expression": "band_mag + (-0.00124595 * g_mag + 0.0271277) + (0.00393088 * bp_rp - 0.00439897) + 0.006"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 2.8) & (g_mag > 10.0) & (g_mag < 18.8)"
+   },
+   "U": {
+    "correction": [
+     {
+      "condition": "bp_rp < 0.0",
+      "expression": "band_mag - 0.14"
+     },
+     {
+      "condition": "(bp_rp >= 0.0) & (bp_rp <= 1.30)",
+      "expression": "band_mag - 0.14 + (-0.0739522 * bp_rp + 0.12127156)"
+     },
+     {
+      "condition": "bp_rp > 1.30",
+      "expression": "band_mag - 0.14 + (-0.0739522 * bp_rp + 0.12127156) - 0.07"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 1.30) & (g_mag > 10.0) & (g_mag < 18.8)"
+   },
+   "V": {
+    "correction": [
+     {
+      "condition": "g_mag < 10.0",
+      "expression": "band_mag + 0.01293295"
+     },
+     {
+      "expression": "band_mag + (-0.00129773 * g_mag + 0.02587745) + (0.00355461 * bp_rp - 0.00408583)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 2.8) & (g_mag > 10.0) & (g_mag < 18.8)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_JPAS": {
+  "bands": [
+   "uJava",
+   "u",
+   "J0378",
+   "J0390",
+   "J0400",
+   "J0410",
+   "J0420",
+   "J0430",
+   "J0440",
+   "J0450",
+   "J0460",
+   "J0470",
+   "J0480",
+   "gSDSS",
+   "J0490",
+   "J0500",
+   "J0510",
+   "J0520",
+   "J0530",
+   "J0540",
+   "J0550",
+   "J0560",
+   "J0570",
+   "J0580",
+   "J0590",
+   "J0600",
+   "J0610",
+   "J0620",
+   "rSDSS",
+   "J0630",
+   "J0640",
+   "J0650",
+   "J0660",
+   "J0670",
+   "J0680",
+   "J0690",
+   "J0700",
+   "J0710",
+   "J0720",
+   "J0730",
+   "J0740",
+   "J0750",
+   "J0760",
+   "iSDSS",
+   "J0770",
+   "J0780",
+   "J0790",
+   "J0800",
+   "J0810",
+   "J0820",
+   "J0830",
+   "J0840",
+   "J0850",
+   "J0860",
+   "J0870",
+   "J0880",
+   "J0890",
+   "J0900",
+   "J0910",
+   "J1007"
+  ],
+  "full_label": "DR4_Jpas",
+  "label": "Jpas",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_JPLUS": {
+  "bands": [
+   "uJAVA",
+   "J0378",
+   "J0395",
+   "J0410",
+   "J0430",
+   "gJPLUS",
+   "J0515",
+   "rJPLUS",
+   "J0660",
+   "iJPLUS",
+   "J0861",
+   "zJPLUS"
+  ],
+  "full_label": "DR4_Jplus",
+  "label": "Jplus",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_JWST_NIRCAM": {
+  "bands": [
+   "F070W",
+   "F090W"
+  ],
+  "full_label": "DR4_JwstNircam",
+  "label": "JwstNircam",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_LSST": {
+  "bands": [
+   "u",
+   "g",
+   "r",
+   "i",
+   "z",
+   "y"
+  ],
+  "full_label": "DR4_Lsst",
+  "label": "Lsst",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_PanSTARRS1": {
+  "bands": [
+   "gp",
+   "rp",
+   "ip",
+   "zp",
+   "yp"
+  ],
+  "full_label": "DR4_Panstarrs1",
+  "label": "Panstarrs1",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_PanSTARRS1_Std": {
+  "bands": [
+   "gp",
+   "rp",
+   "ip",
+   "zp",
+   "yp"
+  ],
+  "full_label": "DR4_Panstarrs1Std",
+  "label": "Panstarrs1Std",
+  "polynomial_standardisation": {
+   "gp": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.7",
+      "expression": "band_mag + 1.51100390e-02"
+     },
+     {
+      "expression": "band_mag + (-0.00318117 * power(bp_rp, 2) - 0.01265872 * bp_rp + 0.00208439) + (-1.81012897e-04 * power(g_mag, 4) + 1.17203349e-02 * power(g_mag, 3) - 2.84584890e-01 * power(g_mag, 2) + 3.06433827 * g_mag - 1.23131783e+01)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.7) & (g_mag < 19.8)"
+   },
+   "ip": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.7",
+      "expression": "band_mag + 0.01191029"
+     },
+     {
+      "expression": "band_mag + (-0.0037604 * bp_rp - 0.00167259) + (-0.00040191 * power(g_mag, 2) + 0.00861576 * g_mag - 0.03062506)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.7) & (g_mag < 19.8)"
+   },
+   "rp": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.7",
+      "expression": "band_mag + 0.01213709"
+     },
+     {
+      "expression": "band_mag + (-0.00399108 * bp_rp - 0.00858771) + (-0.00129226 * power(g_mag, 2) + 0.03604454 * g_mag - 0.23914517)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.7) & (g_mag < 19.8)"
+   },
+   "yp": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.7",
+      "expression": "band_mag - 0.02029976"
+     },
+     {
+      "expression": "band_mag + (0.00098362 * power(bp_rp, 2) - 0.00150218 * bp_rp + 0.00167537) + (0.00712723 * g_mag - 0.11813713) - 0.003"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.7) & (g_mag < 19.8)"
+   },
+   "zp": {
+    "correction": [
+     {
+      "condition": "g_mag <= 13.7",
+      "expression": "band_mag + 0.0106845"
+     },
+     {
+      "expression": "band_mag + (0.00074013 * power(bp_rp, 2) - 0.0013969 * bp_rp + 0.00387105) + (-0.00335107 * g_mag + 0.0566856)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.5) & (g_mag > 13.7) & (g_mag < 19.8)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_Pristine_Ca_HK": {
+  "bands": [
+   "CaHK"
+  ],
+  "full_label": "DR4_PristineCaHk",
+  "label": "PristineCaHk",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Pristine_Ca_HK_Std": {
+  "bands": [
+   "CaHK"
+  ],
+  "full_label": "DR4_PristineCaHkStd",
+  "label": "PristineCaHkStd",
+  "polynomial_standardisation": {
+   "CaHK": {
+    "correction": [
+     {
+      "expression": "band_mag + (0.1609982 * power(bp_rp, 5) - 0.68499138 * power(bp_rp, 4) + 0.84498381 * power(bp_rp, 3) - 0.15862712 * power(bp_rp, 2) - 0.13665091 * bp_rp + 0.03366156)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 2.2) & (g_mag > 9.5) & (g_mag < 18.0)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_Pristine_Ca_HK_VA": {
+  "bands": [
+   "CaHK"
+  ],
+  "full_label": "DR4_PristineCaHkVa",
+  "label": "PristineCaHkVa",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Pristine_Ca_HK_VA_Std": {
+  "bands": [
+   "CaHK"
+  ],
+  "full_label": "DR4_PristineCaHkVaStd",
+  "label": "PristineCaHkVaStd",
+  "polynomial_standardisation": {
+   "CaHK": {
+    "correction": [
+     {
+      "expression": "band_mag + (-0.0967004 * power(bp_rp, 3) + 0.20124352 * power(bp_rp, 2) - 0.0324566 * bp_rp - 0.02792977) + (0.00041308 * power(g_mag, 2) - 0.01411909 * g_mag + 0.11736402)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 2.2) & (g_mag > 9.5) & (g_mag < 18.0)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_RGB": {
+  "bands": [
+   "B",
+   "G",
+   "R"
+  ],
+  "full_label": "DR4_Rgb",
+  "label": "Rgb",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_SC56": {
+  "bands": [
+   "u",
+   "v",
+   "b",
+   "HbN",
+   "HbW",
+   "y"
+  ],
+  "full_label": "DR4_Sc56",
+  "label": "Sc56",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_SDSS": {
+  "bands": [
+   "u",
+   "g",
+   "r",
+   "i",
+   "z"
+  ],
+  "full_label": "DR4_Sdss",
+  "label": "Sdss",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_SDSS_Std": {
+  "bands": [
+   "u",
+   "g",
+   "r",
+   "i",
+   "z"
+  ],
+  "full_label": "DR4_SdssStd",
+  "label": "SdssStd",
+  "polynomial_standardisation": {
+   "g": {
+    "correction": [
+     {
+      "condition": "g_mag < 13.6",
+      "expression": "band_mag + 0.00959289"
+     },
+     {
+      "condition": "(g_mag >= 13.6) & (bp_rp >= 0.4)",
+      "expression": "band_mag + (0.00970847 * power(bp_rp, 2) - 0.0395724 * bp_rp - 0.0126659) + (-1.00094078e-04 * power(g_mag, 4) + 6.27440106e-03 * power(g_mag, 3) - 1.47518720e-01 * power(g_mag, 2) + 1.53837024 * g_mag - 5.98590856)"
+     },
+     {
+      "condition": "(g_mag >= 13.6) & (bp_rp < 0.4)",
+      "expression": "band_mag + (0.00970847 * power(bp_rp, 2) - 0.0395724 * bp_rp - 0.0126659) + (-1.00094078e-04 * power(g_mag, 4) + 6.27440106e-03 * power(g_mag, 3) - 1.47518720e-01 * power(g_mag, 2) + 1.53837024 * g_mag - 5.98590856) - 0.01"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.2) & (g_mag > 13.6) & (g_mag < 20.0)"
+   },
+   "i": {
+    "correction": [
+     {
+      "condition": "g_mag < 13.6",
+      "expression": "band_mag - 3.05468439e-03"
+     },
+     {
+      "condition": "(g_mag >= 13.6) & (bp_rp >= 0.0)",
+      "expression": "band_mag + (-0.00657698 * power(bp_rp, 2) + 0.00662709 * bp_rp - 0.02597107) + (-0.00095703 * power(g_mag, 2) + 0.03056066 * g_mag - 0.24151154)"
+     },
+     {
+      "condition": "(g_mag >= 13.6) & (bp_rp < 0.0)",
+      "expression": "band_mag + (-0.00657698 * power(bp_rp, 2) + 0.00662709 * bp_rp - 0.02597107) + (-0.00095703 * power(g_mag, 2) + 0.03056066 * g_mag - 0.24151154) + 0.01"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.2) & (g_mag > 13.6) & (g_mag < 20.0)"
+   },
+   "r": {
+    "correction": [
+     {
+      "condition": "g_mag < 13.6",
+      "expression": "band_mag + 3.41608641e-04"
+     },
+     {
+      "expression": "band_mag + (-0.0030599 * bp_rp - 0.0140262) + (-0.0015799 * power(g_mag, 2) + 0.04841171 * g_mag - 0.36565018)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.2) & (g_mag > 13.6) & (g_mag < 20.0)"
+   },
+   "u": {
+    "correction": [
+     {
+      "condition": "bp_rp < 0.0",
+      "expression": "band_mag - 0.095"
+     },
+     {
+      "expression": "band_mag - 0.095 + (-0.08671069 * power(bp_rp, 2) + 0.00631677 * bp_rp + 0.09682711) + 0.015"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 1.4) & (g_mag > 13.6) & (g_mag < 18.2)"
+   },
+   "z": {
+    "correction": [
+     {
+      "expression": "band_mag + (-0.00879702 * bp_rp - 0.02123977)"
+     }
+    ],
+    "range": "(bp_rp > -0.5) & (bp_rp < 3.2) & (g_mag > 13.6) & (g_mag < 20.0)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_SDSS_VA": {
+  "bands": [
+   "u",
+   "g",
+   "r",
+   "i",
+   "z"
+  ],
+  "full_label": "DR4_SdssVa",
+  "label": "SdssVa",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Sky_Mapper": {
+  "bands": [
+   "u",
+   "u2",
+   "v",
+   "g",
+   "r",
+   "i",
+   "z"
+  ],
+  "full_label": "DR4_SkyMapper",
+  "label": "SkyMapper",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Stromgren": {
+  "bands": [
+   "u",
+   "v",
+   "b",
+   "y"
+  ],
+  "full_label": "DR4_Stromgren",
+  "label": "Stromgren",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Stromgren_AB": {
+  "bands": [
+   "u",
+   "v",
+   "b",
+   "y"
+  ],
+  "full_label": "DR4_StromgrenAb",
+  "label": "StromgrenAb",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_Stromgren_Std": {
+  "bands": [
+   "u",
+   "v",
+   "b",
+   "y"
+  ],
+  "full_label": "DR4_StromgrenStd",
+  "label": "StromgrenStd",
+  "polynomial_standardisation": {
+   "b": {
+    "correction": [
+     {
+      "expression": "band_mag - 0.00551417 * power(bp_rp, 3) + 0.0397755 * power(bp_rp, 2) - 0.0144205 * bp_rp - 0.0495364"
+     }
+    ],
+    "range": "(bp_rp > 0.2) & (bp_rp < 2.5)"
+   },
+   "u": {
+    "correction": [
+     {
+      "expression": "band_mag - 0.20047215 * power(bp_rp, 2) + 0.04347041 * bp_rp + 1.38856133"
+     }
+    ],
+    "range": "(bp_rp > 0.2) & (bp_rp < 1.4)"
+   },
+   "v": {
+    "correction": [
+     {
+      "expression": "band_mag + 0.01769677 * bp_rp + 0.08440805"
+     }
+    ],
+    "range": "(bp_rp > 0.2) & (bp_rp < 2.5)"
+   },
+   "y": {
+    "correction": [
+     {
+      "expression": "band_mag - 0.00548106 * power(bp_rp, 3) + 0.02641594 * power(bp_rp, 2) + 0.00294944 * bp_rp - 0.00995357"
+     }
+    ],
+    "range": "(bp_rp > 0.2) & (bp_rp < 2.5)"
+   }
+  },
+  "release": "dr4",
+  "standardised": true
+ },
+ "DR4_Stromgren_VA": {
+  "bands": [
+   "u",
+   "v",
+   "b",
+   "y"
+  ],
+  "full_label": "DR4_StromgrenVa",
+  "label": "StromgrenVa",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_U_Custom": {
+  "bands": [
+   "uGaia",
+   "uGaiaW",
+   "uGaia340_390",
+   "uGaia360_420",
+   "uGaia380_420",
+   "uWD",
+   "u",
+   "g",
+   "r",
+   "i",
+   "z"
+  ],
+  "full_label": "DR4_UCustom",
+  "label": "UCustom",
+  "release": "dr4",
+  "standardised": false
+ },
+ "DR4_WFIRST": {
+  "bands": [
+   "R062",
+   "Z087"
+  ],
+  "full_label": "DR4_Wfirst",
+  "label": "Wfirst",
+  "release": "dr4",
+  "standardised": false
+ },
+ "_aliases": {
+  "DES": "DR4_DES",
+  "DES_Std": "DR4_DES_Std",
+  "Els_Custom_W09_S2": "DR4_Els_Custom_W09_S2",
+  "Euclid_VIS": "DR4_Euclid_VIS",
+  "Gaia_2": "DR4_Gaia_2",
+  "Gaia_AB": "DR4_Gaia_AB",
+  "Gaia_GAIA": "DR4_Gaia_GAIA",
+  "Gaia_Vega": "DR4_Gaia_Vega",
+  "HST_ACSWFC": "DR4_HST_ACSWFC",
+  "HST_HUGS": "DR4_HST_HUGS",
+  "HST_HUGS_Std": "DR4_HST_HUGS_Std",
+  "HST_WFC3UVIS": "DR4_HST_WFC3UVIS",
+  "HST_WFPC2": "DR4_HST_WFPC2",
+  "H_Custom": "DR4_H_Custom",
+  "Halpha_Custom": "DR4_Halpha_Custom",
+  "Halpha_Custom_AB": "DR4_Halpha_Custom_AB",
+  "Hipparcos_Tycho": "DR4_Hipparcos_Tycho",
+  "IPHAS": "DR4_IPHAS",
+  "JKC": "DR4_JKC",
+  "JKC_Std": "DR4_JKC_Std",
+  "JPAS": "DR4_JPAS",
+  "JPLUS": "DR4_JPLUS",
+  "JWST_NIRCAM": "DR4_JWST_NIRCAM",
+  "LSST": "DR4_LSST",
+  "PanSTARRS1": "DR4_PanSTARRS1",
+  "PanSTARRS1_Std": "DR4_PanSTARRS1_Std",
+  "Pristine_Ca_HK": "DR4_Pristine_Ca_HK",
+  "Pristine_Ca_HK_Std": "DR4_Pristine_Ca_HK_Std",
+  "Pristine_Ca_HK_VA": "DR4_Pristine_Ca_HK_VA",
+  "Pristine_Ca_HK_VA_Std": "DR4_Pristine_Ca_HK_VA_Std",
+  "RGB": "DR4_RGB",
+  "SC56": "DR4_SC56",
+  "SDSS": "DR4_SDSS",
+  "SDSS_Std": "DR4_SDSS_Std",
+  "SDSS_VA": "DR4_SDSS_VA",
+  "Sky_Mapper": "DR4_Sky_Mapper",
+  "Stromgren": "DR4_Stromgren",
+  "Stromgren_AB": "DR4_Stromgren_AB",
+  "Stromgren_Std": "DR4_Stromgren_Std",
+  "Stromgren_VA": "DR4_Stromgren_VA",
+  "U_Custom": "DR4_U_Custom",
+  "WFIRST": "DR4_WFIRST"
+ },
+ "_colour_equations": {},
+ "_correction_bands": {
+  "DR4_Des": [
+   "g",
+   "r",
+   "i",
+   "z",
+   "Y"
+  ],
+  "DR4_DesStd": [
+   "g",
+   "r",
+   "i",
+   "z",
+   "Y"
+  ],
+  "DR4_GaiaVega": [
+   "BP",
+   "G",
+   "RP"
+  ],
+  "DR4_HstHugs": [
+   "f438w",
+   "f606w",
+   "f814w"
+  ],
+  "DR4_HstHugsStd": [
+   "f438w",
+   "f606w",
+   "f814w"
+  ],
+  "DR4_Jkc": [
+   "U",
+   "B",
+   "V",
+   "R",
+   "I"
+  ],
+  "DR4_JkcStd": [
+   "U",
+   "B",
+   "V",
+   "R",
+   "I"
+  ],
+  "DR4_Panstarrs1": [
+   "gp",
+   "rp",
+   "ip",
+   "zp",
+   "yp"
+  ],
+  "DR4_Panstarrs1Std": [
+   "gp",
+   "rp",
+   "ip",
+   "zp",
+   "yp"
+  ],
+  "DR4_Sdss": [
+   "u",
+   "g",
+   "r",
+   "i",
+   "z"
+  ],
+  "DR4_SdssStd": [
+   "u",
+   "g",
+   "r",
+   "i",
+   "z"
+  ]
+ },
+ "_gaia_vega_system": "DR4_Gaia_Vega",
+ "_gaiaxpy_version": "3.0.0"
+}

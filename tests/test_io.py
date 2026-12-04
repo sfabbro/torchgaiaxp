@@ -3,11 +3,15 @@ from __future__ import annotations
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 import torch
 from conftest import frame, make_batch
 
 from torchgaiaxp import XPSpectra
 from torchgaiaxp.io import (
+    XPBatch,
+    _arrow_list_to_numpy,
+    _pad_and_stack_bands,
     from_dataframe,
     parse_array_column,
     read_archive_parquet,
@@ -18,6 +22,47 @@ from torchgaiaxp.io import (
     to_parquet,
     write_ecsv_like,
 )
+
+
+def test_batch_tensors_own_unusual_numpy_layouts():
+    coefficients = np.arange(12, dtype=np.float64).reshape(2, 2, 3)[..., ::-1]
+    errors = np.ones((2, 2, 3), dtype=np.float64)
+    errors.flags.writeable = False
+    id_dtype = np.dtype(np.int64).newbyteorder("S")
+    source_id = np.array([2**60 + 5, 2**60 + 1], dtype=id_dtype)
+    correlations = np.ones((2, 2, 3), dtype=np.float32)
+    batch = XPBatch(source_id, coefficients, errors, correlations)
+    data = batch.tensors(dtype=torch.float32)
+    assert data["source_id"].dtype == torch.int64
+    for name in ("coefficients", "errors", "correlations"):
+        assert data[name].dtype == torch.float32
+    for name, tensor in data.items():
+        original = getattr(batch, name)
+        snapshot = original.copy()
+        np.testing.assert_array_equal(tensor.numpy(), snapshot)
+        tensor.zero_()
+        np.testing.assert_array_equal(original, snapshot)
+
+
+@pytest.mark.parametrize("null_children", [False, True])
+def test_variable_arrow_list_slices_preserve_null_rows(null_children):
+    lengths = [2, 2, 2 if null_children else 0, 2]
+    offsets = pa.array([0, *np.cumsum(lengths)], type=pa.int32())
+    values = pa.array([1., 2., 3., 4., *([99., 99.] if null_children else []), 5., 6.])
+    array = pa.ListArray.from_arrays(offsets, values, mask=pa.array([False, False, True, False]))
+    sliced = pa.chunked_array([array.slice(1, 3)])
+    np.testing.assert_array_equal(
+        _arrow_list_to_numpy(sliced), [[3., 4.], [np.nan, np.nan], [5., 6.]],
+    )
+
+
+def test_pad_packed_correlations_keeps_triangle_prefix_and_missing_bands():
+    bp = np.array([[0.1, 0.2, 0.3], [0.4, np.nan, 0.6]])
+    rp = np.arange(12, dtype=float).reshape(2, 6)
+    result = _pad_and_stack_bands(bp, rp, corr=True)
+    np.testing.assert_array_equal(result[0, 0], [0.1, 0.2, 0.3, 0., 0., 0.])
+    assert np.isnan(result[1, 0]).all()
+    np.testing.assert_array_equal(result[:, 1], rp)
 
 
 def test_bulk_file_round_trip(tmp_path):
@@ -53,6 +98,8 @@ def test_parse_array_column_edge_cases():
     assert out.shape == (5, 3)
     assert np.isnan(out[:4]).all()
     np.testing.assert_allclose(out[4], [1.0, 2.0, np.nan], equal_nan=True)
+    with pytest.raises(ValueError, match="row 0 has 3 values, expected 2"):
+        parse_array_column(["[1, 2, 3]", "[4]"], width=2)
 
 
 def test_archive_parquet_and_dataframe_round_trip(tmp_path):

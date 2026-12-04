@@ -1,0 +1,9 @@
+{
+  "gaiaxpy_version": "3.0.0",
+  "basis_config": "fluxCal_DIOPS-1620_BS_opt_800K_NoErrorCorrection.npz",
+  "lsf_config": "ExtLsfBases240205.yaml",
+  "models": {
+    "bp": "XpMcMcBP-R18HR-L7_3-D3_v461z-DIOPS-1625_1000_1000.avro",
+    "rp": "XpMcMcRP-R19HR-L7_3-D3_v198u-DIOPS-1625-NOOPT_1000_1000.avro"
+  }
+}

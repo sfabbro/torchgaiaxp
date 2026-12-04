@@ -10,7 +10,56 @@ permissions:
   contents: read
 
 jobs:
+  validate-ref:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check release tag and PyPI version
+        run: |
+          python - <<'PY'
+          import ast
+          import os
+          import tomllib
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import urlopen
+
+          with open("pyproject.toml", "rb") as stream:
+              version = tomllib.load(stream)["project"]["version"]
+          init_tree = ast.parse(Path("src/torchgaiaxp/__init__.py").read_text(encoding="utf-8"))
+          pkg_version = next(
+              (
+                  ast.literal_eval(node.value)
+                  for node in init_tree.body
+                  if isinstance(node, ast.Assign)
+                  and any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets)
+              ),
+              None,
+          )
+          if pkg_version != version:
+              raise SystemExit(
+                  f"Version mismatch: pyproject.toml has {version!r}, __init__.py has {pkg_version!r}."
+              )
+          expected_tag = f"v{version}"
+          if os.environ["GITHUB_REF_TYPE"] != "tag" or os.environ["GITHUB_REF_NAME"] != expected_tag:
+              raise SystemExit(f"Dispatch this workflow from the {expected_tag} tag.")
+          try:
+              with urlopen(f"https://pypi.org/pypi/torchgaiaxp/{version}/json", timeout=20):
+                  raise SystemExit(f"torchgaiaxp {version} already exists on PyPI.")
+          except HTTPError as error:
+              if error.code != 404:
+                  raise
+          PY
+
+  test:
+    needs: validate-ref
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,5 +90,3 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true

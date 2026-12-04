@@ -10,12 +10,35 @@ from conftest import DEVICES, drop_bands, make_batch, planck
 
 import torchgaiaxp as tg
 from torchgaiaxp import Constant, Sampled, XPDesign, XPSpectra
+from torchgaiaxp.design import _PACKED_DESIGN_CACHE, _default_internal_design
 
 
 def test_xp_is_continuous_and_matches_calibrate(batch):
     xp = XPSpectra.from_batch(batch)
     wl = torch.linspace(400, 900, 51, dtype=torch.float64)
     assert torch.allclose(xp(wl), xp.calibrate(wl)["flux"])
+
+
+def test_default_convert_cache_preserves_grid_isolation_and_gradients(batch):
+    xp = XPSpectra.from_batch(batch)
+    _default_internal_design.cache_clear()
+    _PACKED_DESIGN_CACHE.clear()
+    with torch.inference_mode():
+        first = xp.convert()
+        first["pseudo_wavelength"].zero_()
+
+    xp.coefficients.requires_grad_()
+    xp.errors.requires_grad_()
+    second = xp.convert()
+    grid = torch.linspace(0, 60, 600, dtype=xp.dtype, requires_grad=True)
+    explicit = xp.convert(grid)
+    torch.testing.assert_close(second["pseudo_wavelength"], grid)
+    torch.testing.assert_close(second["flux"], explicit["flux"])
+    torch.testing.assert_close(second["flux_error"], explicit["flux_error"])
+    (second["flux"].sum() + second["flux_error"].sum()).backward()
+    assert xp.coefficients.grad.isfinite().all()
+    assert xp.errors.grad.isfinite().all()
+    assert torch.autograd.grad(explicit["flux"].sum(), grid)[0].isfinite().all()
 
 
 def test_per_source_grids(batch):
@@ -187,3 +210,89 @@ def test_devices_and_dtypes_are_honoured(batch, device, dtype):
     moved = ref.to(device, dtype)
     assert moved.coefficients.device.type == torch.device(device).type
     assert moved.n_relevant.dtype == torch.int64
+
+
+def test_float32_continuous_scale_safety_division_and_integrate():
+    wl32 = torch.linspace(450.0, 850.0, 41, dtype=torch.float32)
+    wl64 = wl32.double()
+    # Calibrated Gaia-like 1e-20 fluxes and 1e-23 errors in float32.
+    fa = torch.full_like(wl32, 2e-20)
+    fb = torch.full_like(wl32, 1e-20)
+    ea = torch.full_like(wl32, 3e-23)
+    eb = torch.full_like(wl32, 4e-23)
+    sa32 = Sampled(wl32, fa, ea)
+    sb32 = Sampled(wl32, fb, eb)
+    sa64 = Sampled(wl64, fa.double(), ea.double())
+    sb64 = Sampled(wl64, fb.double(), eb.double())
+
+    # Division must not overflow inv.square() ~ 1e40 or underflow 1e-23 errors.
+    ev32 = (sa32 / sb32).evaluate(wl32)
+    ev64 = (sa64 / sb64).evaluate(wl64)
+    assert torch.isfinite(ev32.error).all() and (ev32.error > 0).all()
+    torch.testing.assert_close(ev32.error.double(), ev64.error, rtol=1e-5, atol=0.0)
+
+    # Factor-only Evaluation.error with 1e-23 float32 factors must not underflow to 0.
+    fac = torch.full((4, 110), 1e-23, dtype=torch.float32)
+    ev_fac = tg.Evaluation(torch.zeros(4, dtype=torch.float32), factor=fac)
+    torch.testing.assert_close(
+        ev_fac.error.double(), torch.full((4,), 1e-23 * (110.0**0.5), dtype=torch.float64), rtol=1e-5, atol=0.0
+    )
+
+    # Integrate and smooth preserve 1e-23 float32 uncertainties without underflow.
+    box32 = Sampled(wl32, torch.ones_like(wl32))
+    box64 = Sampled(wl64, torch.ones_like(wl64))
+    _, err32 = sa32.integrate(box32, wl32, photon=False)
+    _, err64 = sa64.integrate(box64, wl64, photon=False)
+    assert torch.isfinite(err32) and err32 > 0
+    torch.testing.assert_close(err32.double(), err64, rtol=1e-4, atol=0.0)
+
+    sm32 = sa32.smooth(50.0)
+    finite_sm = sm32.error[torch.isfinite(sm32.error)]
+    assert finite_sm.numel() > 0 and (finite_sm > 0).all()
+
+
+def test_integrate_moves_wavelength_to_passband_device_and_dtype(batch):
+    xp = XPSpectra.from_batch(batch, dtype=torch.float32)
+    wl_cpu64 = torch.linspace(500.0, 700.0, 51, dtype=torch.float64)
+    dev = "mps" if "mps" in DEVICES else "cpu"
+    box = Sampled(wl_cpu64.to(device=dev, dtype=torch.float32), torch.ones(51, device=dev, dtype=torch.float32))
+    flux, err = xp.to(device=dev, dtype=torch.float32).integrate(box, wl_cpu64, photon=True)
+    assert flux.device.type == torch.device(dev).type and torch.isfinite(flux).all()
+    assert err.device.type == torch.device(dev).type and torch.isfinite(err).all()
+
+
+def test_combined_add_sub_broadcasts_uncertainty_batch_shape(batch):
+    xp1 = XPSpectra.from_batch(batch)[:1]
+    wl = torch.linspace(450.0, 850.0, 21, dtype=torch.float64)
+    offset = Constant(torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64))
+    ev = (xp1 + offset).evaluate(wl)
+    assert ev.flux.shape == (3, 21)
+    assert ev.factor.shape[:2] == (3, 21)
+    assert ev.error.shape == (3, 21)
+
+    s1 = Sampled(wl, torch.ones((1, 21), dtype=torch.float64), torch.full((1, 21), 0.1, dtype=torch.float64))
+    ev_s = (s1 - offset).evaluate(wl)
+    assert ev_s.flux.shape == (3, 21)
+    assert ev_s.variance.shape == (3, 21)
+    assert ev_s.error.shape == (3, 21)
+
+
+def test_sampled_validation_exact_knots_and_smooth_grid():
+    with pytest.raises(ValueError):
+        Sampled(torch.tensor([500.0]), torch.tensor([1.0]))
+
+    wl = torch.tensor([400.0, 500.0, 600.0], dtype=torch.float64)
+    s = Sampled(wl, torch.tensor([1.0, math.nan, 3.0], dtype=torch.float64))
+    got = s(torch.tensor([400.0, 600.0], dtype=torch.float64))
+    torch.testing.assert_close(got, torch.tensor([1.0, 3.0], dtype=torch.float64))
+
+    s_ok = Sampled(torch.linspace(500.0, 600.0, 101, dtype=torch.float64), torch.ones(101, dtype=torch.float64))
+    with pytest.raises(ValueError):
+        s_ok.smooth(0.0)
+    with pytest.raises(ValueError):
+        s_ok.smooth(-10.0)
+    with pytest.raises(ValueError):
+        s_ok.smooth(100.0, oversample=0)
+    sm = s_ok.smooth(100.0)
+    assert sm.wavelength.dtype == torch.float64
+    assert sm.wavelength[0] == s_ok.wavelength[0] and sm.wavelength[-1] == s_ok.wavelength[-1]
